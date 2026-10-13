@@ -98,3 +98,13 @@ Verify a boot-start without rebooting:
     Invoke-RestMethod http://127.0.0.1:8095/health   # loaded:true
 
 Remove it with `pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate`.
+
+**Status (2026-10-13):** scripts and tests are in place and green (full suite
+55 tests). Verified in the authoring session: register/unregister dry-run
+(no mutation), the wrapper's preflight-abort chain (exit 1 with a logged
+verdict), and the exact task action string. **Not yet verified:** the elevated
+registration and the SYSTEM session-0 GPU context — registration needs a UAC
+consent click, which was unavailable. To finish: run
+`pwsh -File register-strata-autoboot.ps1 -Apply -Elevate` and accept the prompt,
+then confirm `http://127.0.0.1:8095/health` returns `loaded:true` after a boot
+(or via the Stop/Start-ScheduledTask rehearsal above).
