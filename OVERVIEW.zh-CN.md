@@ -70,7 +70,7 @@ AMD 把大多数 iGPU+dGPU 组合标记为**"非对等"（non-peers）**—— �
 
 **核心结论**：iGPU 实测的 64.00 GiB 系统内存 aperture 是这台机器最大的优势 —— 它能把大多数 AI 模型完整放入高速 GPU 内存中。dGPU 则提供了第二条通道，可以同时运行另一个不同的模型。
 
-两者**不可相加**：iGPU 是 UMA 设备，没有独立显存，因此真实上限是 63.65 GiB 共享系统内存 + 23.98 GiB dGPU 专用显存 = 87.63 GiB。完整实测数据见 [scan/FINDINGS.md](scan/FINDINGS.md)。
+两者**不可相加**：iGPU 是 UMA 设备，没有独立显存，因此真实上限是 63.65 GiB 共享系统内存 + 23.98 GiB dGPU 专用显存 = 87.63 GiB。完整实测数据见 [bench/FINDINGS.md](bench/FINDINGS.md)。
 
 ## 什么做不到？
 

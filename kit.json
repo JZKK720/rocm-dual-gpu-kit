@@ -37,9 +37,12 @@
     "start_split_model": "start-split-model.ps1",
     "install_npu": "install-npu-lemonade.ps1",
     "validate_npu": "validate-npu.ps1",
-    "bench_strata": "scan/bench-strata.ps1",
-    "bench_ollama": "scan/bench-ollama.ps1",
-    "quality_compare": "scan/quality-compare.ps1"
+    "bench_strata": "bench/bench-strata.ps1",
+    "bench_ollama": "bench/bench-ollama.ps1",
+    "quality_compare": "bench/quality-compare.ps1",
+    "preflight_ram": "preflight-ram.ps1",
+    "cap_pagefile": "cap-pagefile.ps1",
+    "start_strata": "start-strata.ps1"
   },
   "changelog": [
     {

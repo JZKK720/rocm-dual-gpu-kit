@@ -225,7 +225,7 @@ graph TD
 | **GPU VRAM** (iGPU 64.00 GiB UMA aperture / dGPU 24 GB dedicated) | ~500 GB/s | Matrix math in parallel — fast |
 | **System RAM** (64.00 GiB DDR5, shared with the iGPU) | ~90 GB/s | CPU overflow — 10-50x slower than GPU |
 
-The iGPU has no dedicated memory: it is a UMA device drawing from the same physical RAM as the CPU, and its `qwMemorySize` is exactly 64.00 GiB. iGPU and dGPU memory are therefore not additive — the real ceiling is 63.65 GiB shared + 23.98 GiB dedicated = 87.63 GiB. Full measurements: [scan/FINDINGS.md](scan/FINDINGS.md).
+The iGPU has no dedicated memory: it is a UMA device drawing from the same physical RAM as the CPU, and its `qwMemorySize` is exactly 64.00 GiB. iGPU and dGPU memory are therefore not additive — the real ceiling is 63.65 GiB shared + 23.98 GiB dedicated = 87.63 GiB. Full measurements: [bench/FINDINGS.md](bench/FINDINGS.md).
 | **NPU** (XDNA2 on Strix Halo) | ~10-100 GB/s | **Third accelerator** via Lemonade + FastFlowLM (v1.3.0) — not used by Ollama/llama.cpp |
 
 ## NPU acceleration via Lemonade (v1.3.0)

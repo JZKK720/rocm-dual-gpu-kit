@@ -1,6 +1,6 @@
 # Findings — qwen3.8-flash-next:125b on the Strix Halo + RX 7900 XTX box
 
-> **NOT part of the kit.** Ad-hoc investigation scratch, collected 2026-09-17.
+> **First-class bench section of the kit** (promoted from ad-hoc scan/ scratch in v1.5.0; collected 2026-09-17). The wrong numbers below are historical measurement records — see RE-EVALUATION.md for the reconciliation.
 > All numbers below are measured on this machine, not estimated.
 
 ## The question

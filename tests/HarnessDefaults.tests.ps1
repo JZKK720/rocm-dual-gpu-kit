@@ -4,8 +4,8 @@
 
 BeforeAll {
     $RepoRoot = Split-Path -Parent $PSScriptRoot
-    $benchPath = Join-Path $RepoRoot 'scan\bench-strata.ps1'
-    $qualityPath = Join-Path $RepoRoot 'scan\quality-compare.ps1'
+    $benchPath = Join-Path $RepoRoot 'bench\bench-strata.ps1'
+    $qualityPath = Join-Path $RepoRoot 'bench\quality-compare.ps1'
 
     # AST parse: no execution.
     $tokens = $null; $errors = $null

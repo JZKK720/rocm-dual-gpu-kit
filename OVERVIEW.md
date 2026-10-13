@@ -77,7 +77,7 @@ graph TD
 
 **The key takeaway**: The iGPU's measured 64.00 GiB aperture over system RAM is the biggest advantage of this machine — it can hold most AI models entirely in fast GPU memory. The dGPU adds a second lane for running a different model at the same time.
 
-The two are **not additive**: the iGPU is a UMA device with no dedicated memory, so the real ceiling is 63.65 GiB shared system RAM + 23.98 GiB dedicated dGPU = 87.63 GiB. Full measurements: [scan/FINDINGS.md](scan/FINDINGS.md).
+The two are **not additive**: the iGPU is a UMA device with no dedicated memory, so the real ceiling is 63.65 GiB shared system RAM + 23.98 GiB dedicated dGPU = 87.63 GiB. Full measurements: [bench/FINDINGS.md](bench/FINDINGS.md).
 
 ## What does NOT work?
 
