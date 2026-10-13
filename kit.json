@@ -43,6 +43,7 @@
     "preflight_ram": "preflight-ram.ps1",
     "cap_pagefile": "cap-pagefile.ps1",
     "start_strata": "start-strata.ps1",
+    "stop_strata": "stop-strata.ps1",
     "start_strata_autoboot": "start-strata-autoboot.ps1",
     "register_strata_autoboot": "register-strata-autoboot.ps1",
     "unregister_strata_autoboot": "unregister-strata-autoboot.ps1"

@@ -1,14 +1,23 @@
 # start-strata.ps1
-# Idempotent launcher for the Strata engine on the reference box.
+# Idempotent launcher for the Strata HTTP server on the reference box.
 #   1. Health-check http://127.0.0.1:8095/health first — start only if down.
-#   2. If starting: use the VERIFIED safe flag set only. --mtp-q4 crashes the
-#      engine (0xC0000409) and is rejected here at parse time.
+#   2. If starting: launch the HTTP host (serve\server.py) with the verified
+#      config. The config carries the VERIFIED safe arg set (including the MTP
+#      flags). --mtp-q4 crashes the engine (0xC0000409) and is rejected here if
+#      it appears in the config or in -ExtraArgs.
 #   3. Warm up with one retried request after the health endpoint loads.
 # Port 8095 (8080 is owned by WSL/Docker on the reference box).
+#
+# ARCHITECTURE NOTE: server.py is the OpenAI-compatible HTTP host; it spawns
+# `strata.exe --serve <config args>` over stdio. Launching strata.exe directly
+# does NOT serve HTTP (no /health, no /v1/chat/completions) and, without the
+# model args, loads no model — which is why this script must start server.py.
 
 param(
     [string]$Base = 'http://127.0.0.1:8095',
     [string]$StrataRoot = 'C:\Strata\repo',
+    [string]$Config = 'C:\Strata\repo\strata-iq2_xs.json',
+    [int]$Port = 8095,
     [string]$ExtraArgs = ''
 )
 
@@ -42,10 +51,13 @@ function Invoke-Warmup {
     $attempts = 1 + [Math]::Max(0, $Retries)
     for ($i = 1; $i -le $attempts; $i++) {
         try {
-            # 1. Wait for the model to actually load.
+            # 1. Wait for the model to actually load. While the host is still
+            #    binding the port, /health refuses the connection — that throws,
+            #    the attempt fails fast, and the retry budget (set by the caller
+            #    for the cold-start window) covers the startup wait.
             $loaded = $false
             for ($p = 0; $p -lt 120; $p++) {
-                $h = Invoke-RestMethod -Uri "$Base/health" -Method Get -TimeoutSec 600
+                $h = Invoke-RestMethod -Uri "$Base/health" -Method Get -TimeoutSec 15
                 if ($h.loaded) { $loaded = $true; break }
                 Start-Sleep -Seconds 2
             }
@@ -77,19 +89,31 @@ function Test-StrataUp {
     } catch { return $false }
 }
 
-# Resolve the engine binary. The reference layout puts it at engine\strata.exe;
-# a bare strata.exe at the root is also accepted. The recursive fallback accepts
-# only a strata-named binary, so a sibling tool (cmake-gui.exe, ffmpeg.exe) can
-# never be launched by mistake.
-function Resolve-StrataLauncher {
+# Resolve the HTTP host: the venv python plus serve\server.py. A venv python is
+# preferred (it carries the server's dependencies); a PATH python is the fallback.
+function Resolve-StrataServer {
     param([Parameter(Mandatory)] [string]$Root)
-    foreach ($candidate in @((Join-Path $Root 'engine\strata.exe'), (Join-Path $Root 'strata.exe'))) {
-        if (Test-Path $candidate) { return $candidate }
+    $server = Join-Path $Root 'serve\server.py'
+    if (-not (Test-Path $server)) { throw "server.py not found at $server" }
+    foreach ($py in @((Join-Path $Root '.venv\Scripts\python.exe'), (Join-Path $Root 'venv\Scripts\python.exe'))) {
+        if (Test-Path $py) { return [pscustomobject]@{ Python = $py; Server = $server } }
     }
-    $fallback = Get-ChildItem $Root -Filter 'strata*.exe' -Recurse -ErrorAction SilentlyContinue |
-        Sort-Object FullName | Select-Object -First 1 -ExpandProperty FullName
-    if ($fallback) { return $fallback }
-    throw "No Strata executable found under $Root (looked for engine\strata.exe, strata.exe, strata*.exe)"
+    $py = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
+    if (-not $py) { throw "No python found (looked for $Root\.venv\Scripts\python.exe and PATH)" }
+    return [pscustomobject]@{ Python = $py; Server = $server }
+}
+
+# Reject a config (or extra args) that would crash the engine. Kept separate from
+# Parse-SafeStrataArgs so the forbidden flag is caught wherever it appears.
+function Assert-SafeStrataConfig {
+    param([Parameter(Mandatory)] [string]$Config, [string]$Extra = '')
+    if (-not (Test-Path $Config)) { throw "config not found: $Config" }
+    if ((Get-Content $Config -Raw) -match '--mtp-q4') {
+        throw "--mtp-q4 is forbidden in ${Config}: crashes the Strata engine (0xC0000409)."
+    }
+    if ($Extra -match '--mtp-q4') {
+        throw "--mtp-q4 is forbidden: crashes the Strata engine (0xC0000409). Use the safe MTP set instead."
+    }
 }
 
 "" | Write-Host
@@ -109,23 +133,26 @@ if (Test-StrataUp) {
     exit 1
 }
 
-# 2. Start it
-$launcher = Resolve-StrataLauncher -Root $StrataRoot
+# 2. Start it — the HTTP host (server.py), which spawns the engine with the
+#    config's verified model args.
+Assert-SafeStrataConfig -Config $Config -Extra $ExtraArgs
 
 $extraList = @()
 if ($ExtraArgs) { $extraList = Parse-SafeStrataArgs $ExtraArgs }
 
-$argList = @('serve') + $SafeFlags + $extraList
-"  Starting: $launcher $($argList -join ' ')" | Write-Host
-$proc = Start-Process -FilePath $launcher -ArgumentList $argList -PassThru -WindowStyle Hidden
-"  Started PID $($proc.Id); waiting for load..." | Write-Host
+$srv = Resolve-StrataServer -Root $StrataRoot
+$argList = @($srv.Server, '--engine', 'strata', '--config', $Config, '--port', "$Port") + $extraList
+"  Starting: $($srv.Python) $($argList -join ' ')" | Write-Host
+$proc = Start-Process -FilePath $srv.Python -ArgumentList $argList -PassThru -WindowStyle Hidden -WorkingDirectory $StrataRoot
+"  Started server PID $($proc.Id); waiting for load (first request can take minutes)..." | Write-Host
 
-# 3. Warm-up with one retried request
-$warmed = Invoke-Warmup -Base $Base -Retries 1
+# 3. Warm-up with a startup-sized retry budget: the cold-start window is bounded
+#    by how long the host takes to bind the port and page the model in.
+$warmed = Invoke-Warmup -Base $Base -Retries 40
 if ($warmed) {
     "  Warm-up OK — Strata is serving at $Base." | Write-Host -ForegroundColor Green
     exit 0
 } else {
-    "  Warm-up FAILED after initial + 1 retry. Check the Strata log." | Write-Host -ForegroundColor Red
+    "  Warm-up FAILED after initial + 40 retries. Check the Strata log." | Write-Host -ForegroundColor Red
     exit 1
 }

@@ -91,7 +91,7 @@ Describe 'cap-pagefile.ps1' {
 }
 
 Describe 'start-strata.ps1' {
-    It 'rejects --mtp-q4 via Parse-SafeStrataArgs' {
+    It 'rejects --mtp-q4 in an extra args string' {
         Test-Path $startStrataPath | Should -BeTrue -Because 'the script must exist before the rejection test is meaningful'
         { Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Parse-SafeStrataArgs' -Arguments @('--mtp-q4 all') } |
             Should -Throw
@@ -102,12 +102,36 @@ Describe 'start-strata.ps1' {
         ($args -join ' ') | Should -Be '--mtp --mtp-window 8192 --lookup-chain 3 --vram-reserve-mib 1212'
     }
 
-    It 'contains the safe flag set and port 8095' {
+    It 'rejects a config containing --mtp-q4' {
+        $cfg = Join-Path $env:TEMP ("badcfg-{0}.json" -f ([guid]::NewGuid()))
+        Set-Content $cfg '{"args":["--mtp-q4","all"]}'
+        { Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Assert-SafeStrataConfig' -Arguments @($cfg, '') } |
+            Should -Throw
+        Remove-Item $cfg -Force
+    }
+
+    It 'launches the HTTP host (serve\server.py), not the engine directly, and keeps port 8095' {
         $text = Get-Content $startStrataPath -Raw
-        $text | Should -Match '--mtp\s+--mtp-window\s+8192\s+--lookup-chain\s+3'
-        $text | Should -Match '--vram-reserve-mib\s+1212'
+        # Regression: the old script launched strata.exe directly, which serves no
+        # HTTP and loads no model (no --pack/--native), so warm-up always failed.
+        $text | Should -Match 'Resolve-StrataServer'
+        $text | Should -Match 'server\.py'
+        $text | Should -Match "'--engine', 'strata', '--config'"
         $text | Should -Match '8095'
         $text | Should -Not -Match ':8080'
+        $text | Should -Not -Match "Resolve-StrataLauncher"
+    }
+
+    It 'Resolve-StrataServer returns the venv python and serve\server.py' {
+        $tmp = Join-Path $env:TEMP ("ssrv-{0}" -f ([guid]::NewGuid()))
+        New-Item -ItemType Directory -Path (Join-Path $tmp 'serve') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $tmp '.venv\Scripts') -Force | Out-Null
+        Set-Content (Join-Path $tmp 'serve\server.py') ''
+        Set-Content (Join-Path $tmp '.venv\Scripts\python.exe') ''
+        $r = Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Resolve-StrataServer' -Arguments @($tmp)
+        $r.Python | Should -Be (Join-Path $tmp '.venv\Scripts\python.exe')
+        $r.Server | Should -Be (Join-Path $tmp 'serve\server.py')
+        Remove-Item $tmp -Recurse -Force
     }
 
     It 'is idempotent: health-check before start' {
@@ -163,21 +187,9 @@ Describe 'start-strata.ps1' {
         $text | Should -Match '\[bool\]\$h\.loaded'
     }
 
-    It 'resolves the engine from engine\strata.exe and never launches a non-strata exe' {
-        # Regression: the old fallback globbed *.exe and once selected cmake-gui.exe.
-        $tmp = Join-Path $env:TEMP ("strataprobe-{0}" -f ([guid]::NewGuid()))
-        New-Item -ItemType Directory -Path (Join-Path $tmp 'engine') -Force | Out-Null
-        Set-Content (Join-Path $tmp 'engine\strata.exe') ''            # expected pick
-        Set-Content (Join-Path $tmp 'cmake-gui.exe') ''                # decoy sibling
-        $resolved = Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Resolve-StrataLauncher' -Arguments @($tmp)
-        $resolved | Should -Be (Join-Path $tmp 'engine\strata.exe')
-        Remove-Item $tmp -Recurse -Force
-    }
-
-    It 'falls back to a strata-named root exe when engine\ is absent, and refuses decoys' {
+    It 'no longer resolves a bare strata.exe launcher (HTTP host is the entry point)' {
         $text = Get-Content $startStrataPath -Raw
-        $text | Should -Match 'Join-Path \$Root ''strata\.exe'''
-        $text | Should -Match 'strata\*\.exe'
-        $text | Should -Not -Match 'Filter ''\*\.exe'''
+        $text | Should -Not -Match 'Resolve-StrataLauncher'
+        $text | Should -Not -Match "Filter 'strata\*\.exe'"
     }
 }
