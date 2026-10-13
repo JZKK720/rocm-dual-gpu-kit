@@ -37,9 +37,20 @@ $procs = Get-StrataProcesses -Root $StrataRoot
 if (-not $procs) {
     "  No Strata processes found." | Write-Host
 } else {
-    # Engine first, then the python host that spawned it.
-    $ordered = $procs | Sort-Object { if ($_.Name -eq 'strata.exe') { 0 } else { 1 } }, ProcessId
-    foreach ($p in $ordered) {
+    # Kill the HTTP host(s) FIRST so they cannot respawn the engine while we shut
+    # down, then the engine. (Killing the engine first lets the live host restart it.)
+    $hosts = $procs | Where-Object { $_.Name -ne 'strata.exe' } | Sort-Object ProcessId
+    $engines = $procs | Where-Object { $_.Name -eq 'strata.exe' } | Sort-Object ProcessId
+    foreach ($p in $hosts) {
+        try {
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
+            "  stopped $($p.Name) PID $($p.ProcessId)" | Write-Host -ForegroundColor Yellow
+        } catch {
+            "  already gone: $($p.Name) PID $($p.ProcessId)" | Write-Host
+        }
+    }
+    Start-Sleep -Seconds 2
+    foreach ($p in $engines) {
         try {
             Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
             "  stopped $($p.Name) PID $($p.ProcessId)" | Write-Host -ForegroundColor Yellow
@@ -49,10 +60,13 @@ if (-not $procs) {
     }
 }
 
-# Give Windows a moment, then sweep any strata.exe stragglers.
-Start-Sleep -Seconds 3
-foreach ($e in (Get-CimInstance Win32_Process -Filter "Name='strata.exe'" -ErrorAction SilentlyContinue)) {
-    try { Stop-Process -Id $e.ProcessId -Force -ErrorAction Stop; "  swept strata.exe PID $($e.ProcessId)" | Write-Host -ForegroundColor Yellow } catch { }
+# Sweep any engine the host had already respawned before it died. Two passes, so a
+# mid-restart engine cannot outlive the stop.
+foreach ($pass in 1..2) {
+    Start-Sleep -Seconds 2
+    foreach ($e in (Get-CimInstance Win32_Process -Filter "Name='strata.exe'" -ErrorAction SilentlyContinue)) {
+        try { Stop-Process -Id $e.ProcessId -Force -ErrorAction Stop; "  swept strata.exe PID $($e.ProcessId) (pass $pass)" | Write-Host -ForegroundColor Yellow } catch { }
+    }
 }
 
 if ($IncludeTasks) {
