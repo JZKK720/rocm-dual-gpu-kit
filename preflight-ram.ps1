@@ -1,12 +1,20 @@
 # preflight-ram.ps1
 # RAM preflight for large-model serving on Strix Halo.
-# Threshold: 45.0 GB *Available* (OS-reported Available, not Free) before
+# Threshold: 50.0 GB *Available* (OS-reported Available, not Free) before
 # launching the Strata engine or a large Ollama model. Below the threshold,
 # suggests shutting down Docker Desktop / WSL first — their VMs hold tens of GB.
 # Read-only: prints the verdict and exits non-zero on failure.
+#
+# WHY 50 GB (measured 2026-10-13): the Strata IQ2_XS engine commits ~53 GB
+# (log: "memory: 0 MiB resident, 54126 MiB committed") on this 63.65 GB box.
+# The earlier 45 GB gate admitted loads that then thrashed — the verify step
+# stalled with 21 MiB RAM available and 17M page faults, and Strata's own
+# watchdog dumped stacks and restarted the engine (38 such `strata-stall-*.dmp`
+# files since 2026-10-07). 50 GB leaves ~11 GB for Windows and the desktop, so
+# the load succeeds instead of page-faulting. Below 50 GB, reclaim RAM first.
 
 param(
-    [double]$MinAvailableGB = 45.0
+    [double]$MinAvailableGB = 50.0
 )
 
 $ErrorActionPreference = 'Stop'

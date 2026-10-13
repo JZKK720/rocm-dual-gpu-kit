@@ -42,9 +42,12 @@ Describe 'preflight-ram.ps1' {
         $text | Should -Match 'Available'
     }
 
-    It 'threshold is 45 GB Available and failure prints a Docker/WSL hint' {
+    It 'threshold reflects the engine commit (50 GB Available) and prints a Docker/WSL hint' {
+        # The engine commits ~53 GB on a 63.65 GB box; a 45 GB gate admitted loads
+        # that thrashed (0 MiB resident, 17M page faults) until the watchdog
+        # restarted the engine. 50 GB leaves headroom for Windows + the desktop.
         $text = Get-Content $preflightPath -Raw
-        $text | Should -Match '45'
+        $text | Should -Match '50'
         $text | Should -Match 'wsl|Docker'
     }
 }
@@ -191,5 +194,40 @@ Describe 'start-strata.ps1' {
         $text = Get-Content $startStrataPath -Raw
         $text | Should -Not -Match 'Resolve-StrataLauncher'
         $text | Should -Not -Match "Filter 'strata\*\.exe'"
+    }
+}
+
+Describe 'get-strata-status.ps1' {
+    BeforeAll {
+        $statusPath = Join-Path $RepoRoot 'get-strata-status.ps1'
+    }
+
+    It 'treats an ACL-denied SYSTEM task as registered, not missing' {
+        # Get-ScheduledTask cannot see a SYSTEM task from a normal shell; a bare
+        # "not registered" would be a false negative. Uses schtasks denial text.
+        $text = Get-Content $statusPath -Raw
+        $text | Should -Match 'schtasks'
+        $text | Should -Match 'denied|拒绝'
+        $text | Should -Match 'registered \(SYSTEM'
+    }
+
+    It 'reports HTTP, processes, RAM headroom, and autoboot state' {
+        $text = Get-Content $statusPath -Raw
+        foreach ($needle in @('/health', 'Available MBytes', 'Strata Server \(autoboot\)', 'Strata AtLogOn', 'commits')) {
+            $text | Should -Match $needle
+        }
+    }
+
+    It 'is read-only: no Stop-Process, Start-Process, Register- or Unregister-' {
+        $text = Get-Content $statusPath -Raw
+        $text | Should -Not -Match 'Stop-Process'
+        $text | Should -Not -Match 'Start-Process'
+        $text | Should -Not -Match 'Register-ScheduledTask'
+        $text | Should -Not -Match 'Unregister-ScheduledTask'
+    }
+
+    It 'exits 2 when the server is down (so it can gate scripts)' {
+        $text = Get-Content $statusPath -Raw
+        $text | Should -Match 'exit 2'
     }
 }

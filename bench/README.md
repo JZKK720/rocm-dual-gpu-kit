@@ -73,17 +73,29 @@ harnesses here already do).
 
 | Action | Command |
 |---|---|
+| Status (HTTP, procs, RAM, autoboot) | `pwsh -File get-strata-status.ps1` |
 | Start (from down) | `pwsh -File start-strata.ps1` |
 | Stop | `pwsh -File stop-strata.ps1` |
 | Stop and disable autoboot | `pwsh -File stop-strata.ps1 -IncludeTasks` |
-| Status | `Invoke-RestMethod http://127.0.0.1:8095/health` |
 | Register autoboot (SYSTEM) | `pwsh -File register-strata-autoboot.ps1 -Apply -Elevate` |
 | Register autoboot (per-login, no UAC) | `pwsh -File register-strata-autoboot.ps1 -User -Apply` |
 
 `start-strata.ps1` is idempotent (health-check first) and launches
 `serve\server.py` — the HTTP host that spawns `strata.exe --serve` with the
-config's model args. A cold start takes ~35 s. `stop-strata.ps1` stops the engine
-and the python host, then verifies `/health` is down.
+config's model args. A cold start takes ~35 s. `stop-strata.ps1` stops the host
+first, then the engine, then verifies `/health` is down.
+
+### RAM threshold (why the preflight is 50 GB)
+
+The engine commits **~53 GB** on this **63.65 GB** box. An earlier 45 GB gate
+admitted loads that then thrashed: the verify step stalled with `21 MiB RAM
+available` and 17M page faults, and Strata's own watchdog dumped stacks and
+restarted the engine — **38 `strata-stall-*.dmp` files from 2026-10-07 onward**.
+`preflight-ram.ps1` now requires **50 GB Available**, leaving ~11 GB for Windows
+and the desktop, so the load succeeds. If it fails, reclaim RAM (quit Docker
+Desktop, `wsl --shutdown`) and retry. Use `start-strata.ps1` only when the
+preflight passes; when the engine is already running, available RAM reads ~12 GB
+and the preflight correctly refuses a second load.
 
 ## Autostart (boot-time, silent)
 
