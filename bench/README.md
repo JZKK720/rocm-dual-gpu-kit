@@ -97,14 +97,21 @@ elevation. Verify either one without rebooting:
 Remove it with `pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate`.
 
 **Status (2026-10-13):** scripts and tests are in place and green (full suite
-56 tests). Verified: register/unregister dry-run (no mutation), the `-User`
-no-elevation mode (dry-run shows `Elevation : not required`), the wrapper's
-preflight-abort chain (exit 1 with a logged verdict), and the exact task action
-string. **A `Strata Server (autoboot)` task now appears to exist** — `schtasks`
-reports "Access is denied" for that name (a nonexistent name reports "cannot find
-the file specified"), so the earlier elevated registration evidently succeeded
-and is ACL-protected from non-elevated shells. Not yet verified: the SYSTEM
-session-0 GPU context. From an elevated shell, confirm with
+56 tests). Verified: the wrapper chain runs headless from a scheduled task
+(registered **Strata AtLogOn**, principal `cubecloud-io`, trigger
+`MSFT_TaskLogonTrigger`, action `conhost.exe --headless …`; a `Start-ScheduledTask`
+run produced `autoboot: begin` → `skipped - RAM preflight failed` in the log,
+i.e. it fired, ran windowless, and correctly refused the 54 GB load under low
+RAM). Also verified: register/unregister dry-run (no mutation), the `-User`
+mode reporting `Elevation : not required`, and the exact task action string.
+
+Two tasks may exist: **Strata Server (autoboot)** (SYSTEM/AtStartup, created by
+the earlier elevated run — `schtasks` reports "Access is denied" for that name,
+a nonexistent name reports "cannot find the file specified"; ACL-protected from
+non-elevated shells) and **Strata AtLogOn** (the no-UAC per-login fallback).
+**Unverified:** whether a SYSTEM session-0 launch obtains the GPU context.
+From an elevated shell, settle it with
 `Get-ScheduledTask -TaskName 'Strata Server (autoboot)'`, then run the
-Start-ScheduledTask + `/health` rehearsal above; if it fails, re-register with
-`-User` (At log on).
+Start-ScheduledTask + `/health` rehearsal above. If SYSTEM fails, keep
+**Strata AtLogOn** and remove the SYSTEM one:
+`unregister-strata-autoboot.ps1 -Apply -Elevate`.
