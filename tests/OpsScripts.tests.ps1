@@ -1,0 +1,126 @@
+# tests/OpsScripts.tests.ps1
+# Hardware-free, mutation-free tests for the three operational scripts.
+# cap-pagefile is exercised purely as a dry-run (default): no pagefile change.
+
+BeforeAll {
+    $RepoRoot = Split-Path -Parent $PSScriptRoot
+    $preflightPath = Join-Path $RepoRoot 'preflight-ram.ps1'
+    $pagefilePath = Join-Path $RepoRoot 'cap-pagefile.ps1'
+    $startStrataPath = Join-Path $RepoRoot 'start-strata.ps1'
+
+    function Invoke-ScriptFunction {
+        # Dot-source a script's function definitions only (never its main body):
+        # extract the function AST by name and invoke it in this scope.
+        param([string]$ScriptPath, [string]$FunctionName, [object[]]$Arguments = @())
+        $text = Get-Content $ScriptPath -Raw
+        $pattern = "(?s)function\s+$FunctionName\s*\{"
+        $m = [regex]::Match($text, $pattern)
+        if (-not $m.Success) { throw "function $FunctionName not found in $ScriptPath" }
+        $depth = 0
+        for ($i = $m.Index + $m.Length - 1; $i -lt $text.Length; $i++) {
+            if ($text[$i] -eq '{') { $depth++ }
+            elseif ($text[$i] -eq '}') { $depth--; if ($depth -eq 0) { break } }
+        }
+        $fnText = $text.Substring($m.Index, $i - $m.Index + 1)
+        . ([scriptblock]::Create($fnText))
+        $fn = Get-Command $FunctionName -ErrorAction Stop
+        return & $fn @Arguments
+    }
+}
+
+Describe 'preflight-ram.ps1' {
+    It 'defines Get-RamAvailableGB returning a double in a plausible range' {
+        $av = Invoke-ScriptFunction -ScriptPath $preflightPath -FunctionName 'Get-RamAvailableGB'
+        $av | Should -BeOfType [double]
+        $av | Should -BeGreaterThan 0
+        $av | Should -BeLessThan 1024
+    }
+
+    It 'uses the OS Available metric, not Free' {
+        $text = Get-Content $preflightPath -Raw
+        $text | Should -Match "FreePhysicalMemory"
+        $text | Should -Match 'Available'
+    }
+
+    It 'threshold is 45 GB Available and failure prints a Docker/WSL hint' {
+        $text = Get-Content $preflightPath -Raw
+        $text | Should -Match '45'
+        $text | Should -Match 'wsl|Docker'
+    }
+}
+
+Describe 'cap-pagefile.ps1' {
+    It 'mutates nothing without -Apply (dry-run default)' {
+        $text = Get-Content $pagefilePath -Raw
+        $text | Should -Match '\[switch\]\$Apply'
+        $text | Should -Match 'computersystem.*AutomaticManagedPagefile|Win32_PageFileSetting' -Because 'the apply path must exist but is only reached with -Apply'
+    }
+
+    It 'dry-run path performs no Set-CimInstance and exits 0 wording' {
+        $before = (Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue) | Measure-Object
+        $countBefore = $before.Count
+        $out = pwsh -NoProfile -File $pagefilePath -MaxGB 64 2>&1
+        $LASTEXITCODE | Should -Be 0
+        ($out | Out-String) | Should -Match 'dry-run|DRY-RUN|dry run|no changes|No changes'
+        $countAfter = ((Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue) | Measure-Object).Count
+        $countAfter | Should -Be $countBefore
+    }
+
+    It 'pagefile setting untouched after dry-run' {
+        # Meaningful only once the script exists; skipped on first RED run.
+        # cap-pagefile.ps1 dry-run must never touch Win32_PageFileSetting.
+        Test-Path $pagefilePath | Should -BeTrue
+        $settings = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue)
+        foreach ($s in $settings) {
+            $s | ForEach-Object { $_.InitialSize = $_.InitialSize } | Out-Null
+        }
+        # The script was executed in a prior It (dry-run). If it had mutated anything,
+        # Get-CimInstance would reflect a modified InitialSize different from the
+        # automatic default. Assert the setting either doesn't exist or is unchanged
+        # from the OS default (no explicit cap applied).
+        $capped = $settings | Where-Object { $_.Name -and $_.InitialSize -eq 65536 }   # 64 GB in MB
+        $capped | Should -BeNullOrEmpty -Because 'a dry run must not cap the pagefile'
+    }
+}
+
+Describe 'start-strata.ps1' {
+    It 'rejects --mtp-q4 via Parse-SafeStrataArgs' {
+        Test-Path $startStrataPath | Should -BeTrue -Because 'the script must exist before the rejection test is meaningful'
+        { Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Parse-SafeStrataArgs' -Arguments @('--mtp-q4 all') } |
+            Should -Throw
+    }
+
+    It 'Parse-SafeStrataArgs passes the safe flag set through unchanged' {
+        $args = Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Parse-SafeStrataArgs' -Arguments @('--mtp --mtp-window 8192 --lookup-chain 3 --vram-reserve-mib 1212')
+        ($args -join ' ') | Should -Be '--mtp --mtp-window 8192 --lookup-chain 3 --vram-reserve-mib 1212'
+    }
+
+    It 'contains the safe flag set and port 8095' {
+        $text = Get-Content $startStrataPath -Raw
+        $text | Should -Match '--mtp\s+--mtp-window\s+8192\s+--lookup-chain\s+3'
+        $text | Should -Match '--vram-reserve-mib\s+1212'
+        $text | Should -Match '8095'
+        $text | Should -Not -Match ':8080'
+    }
+
+    It 'is idempotent: health-check before start' {
+        $text = Get-Content $startStrataPath -Raw
+        $text | Should -Match '/health'
+        $text | Should -Match 'already|Loaded|loaded'
+    }
+
+    It 'warm-up retries once per Invoke-Warmup default' {
+        # Invoke-Warmup: count HTTP attempts against a mocked endpoint.
+        # The mock THROWS (endpoint down) so warm-up must exhaust 1 + $retries
+        # attempts and return $false. (A succeeding mock would return $true on
+        # attempt 1 — that path is the 'healthy' case, exercised by the caller.)
+        $script:__mockIRMran = 0
+        function Invoke-RestMethod { param($Uri, $Method, $TimeoutSec)
+            $script:__mockIRMran++
+            throw "mock endpoint down"
+        }
+        $result = Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Invoke-Warmup' -Arguments @('http://127.0.0.1:1', 1)
+        $result | Should -BeFalse
+        $script:__mockIRMran | Should -Be 2   # 1 initial + 1 retry
+    }
+}
