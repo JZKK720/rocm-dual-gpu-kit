@@ -1,6 +1,6 @@
 {
   "kit_name": "rocm-dual-gpu-kit",
-  "kit_version": "1.4.0",
+  "kit_version": "1.5.0",
   "developed_on": "2026-06-09",
   "copyright": "Copyright 2026 cubecloud Limited (https://cubecloud.io)",
   "license": "Apache-2.0",

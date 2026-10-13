@@ -6,7 +6,7 @@ metadata:
   author: cubecloud Limited
   homepage: https://cubecloud.io
   repository: https://github.com/JZKK720/rocm-dual-gpu-kit
-  version: "1.2.0"
+  version: "1.5.0"
   applies_to: Windows 11
   python: "3.12.x"
   amd_driver: "Adrenalin 32.0.31019.2002 (or later)"
@@ -155,7 +155,8 @@ If anything fails, the `Known issues` section in README.md covers:
 4. **`hipcc.bat` mishandles paths with spaces**. Always invoke `clang.exe` directly with `--driver-mode=g++ --hip-link`.
 5. **`--offload-arch=<dGPU-arch>` is mandatory** for HIP SDK compile. Default `gfx906` will fail at runtime on a different dGPU.
 6. **Driver-level `non-peers`**: most iGPU+dGPU pairs are non-peers. No direct GPU-GPU copy.
-7. **Driver is the source of truth for `gcnArchName`**. Always confirm with `hipInfo` from each ROCm install.
+7. **`OLLAMA_VULKAN=true` enumerates both GPUs regardless of `HIP_VISIBLE_DEVICES`**. To hide the dGPU from Ollama, set `OLLAMA_VULKAN=false` **and** `HIP_VISIBLE_DEVICES=0` — either alone is not sufficient.
+8. **Driver is the source of truth for `gcnArchName`**. Always confirm with `hipInfo` from each ROCm install.
 
 ## See also
 
