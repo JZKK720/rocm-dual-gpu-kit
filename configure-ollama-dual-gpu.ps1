@@ -112,11 +112,14 @@ foreach ($key in $envVars.Keys) {
 
 "" | Write-Host
 "  GPU assignment (Ollama scheduler picks one GPU per model):" | Write-Host
-"    GPU 0 (iGPU): AMD Radeon 8060S Graphics  — 87.9 GB VRAM" | Write-Host
+"    GPU 0 (iGPU): AMD Radeon 8060S Graphics  — 64.00 GiB measured UMA aperture (not dedicated VRAM)" | Write-Host
 "    GPU 1 (dGPU): AMD Radeon RX 7900 XTX     — 24.0 GB VRAM" | Write-Host
 "" | Write-Host
+"  [!] OLLAMA_VULKAN=true enumerates BOTH GPUs regardless of HIP_VISIBLE_DEVICES —" | Write-Host -ForegroundColor Yellow
+"      to hide the dGPU set OLLAMA_VULKAN=false AND HIP_VISIBLE_DEVICES=0 (both, not either)." | Write-Host -ForegroundColor Yellow
+"" | Write-Host
 "  Recommended model pairing:" | Write-Host
-"    iGPU (87 GB): gemma4:26b-a4b-it-q8_0  (~28 GB)  or  qwen3.5:35b-a3b (~23 GB)" | Write-Host
+"    iGPU (64 GiB UMA aperture): gemma4:26b-a4b-it-q8_0  (~28 GB)  or  qwen3.5:35b-a3b (~23 GB)" | Write-Host
 "    dGPU (24 GB): gemma4:12b-it-q8_0      (~12 GB)  or  ornith:9b-q8_0  (~9.5 GB)" | Write-Host
 "" | Write-Host
 

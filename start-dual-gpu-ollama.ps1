@@ -86,11 +86,11 @@ $env:ROCR_VISIBLE_DEVICES = "0,1"
 "  OLLAMA_KV_CACHE_TYPE     = $env:OLLAMA_KV_CACHE_TYPE  (KV Cache quantized to q8_0)" | Write-Host
 "  HIP_VISIBLE_DEVICES      = $env:HIP_VISIBLE_DEVICES  (both GPUs)" | Write-Host
 "" | Write-Host
-"  GPU 0 (iGPU): AMD Radeon 8060S Graphics  — 87.9 GB VRAM" | Write-Host
+"  GPU 0 (iGPU): AMD Radeon 8060S Graphics  — 64.00 GiB measured UMA aperture (not dedicated VRAM)" | Write-Host
 "  GPU 1 (dGPU): AMD Radeon RX 7900 XTX     — 24.0 GB VRAM" | Write-Host
 "" | Write-Host
 "  Recommended model assignments:" | Write-Host
-"    iGPU (87 GB): gemma4:26b-a4b-it-q8_0  (~28 GB)  or  qwen3.5:35b-a3b (~23 GB)" | Write-Host
+"    iGPU (64 GiB UMA aperture): gemma4:26b-a4b-it-q8_0  (~28 GB)  or  qwen3.5:35b-a3b (~23 GB)" | Write-Host
 "    dGPU (24 GB): gemma4:12b-it-q8_0      (~12 GB)  or  ornith:9b-q8_0  (~9.5 GB)" | Write-Host
 "" | Write-Host
 

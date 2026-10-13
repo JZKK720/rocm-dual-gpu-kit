@@ -98,9 +98,9 @@ if ($projPath) { "  Projector: $projPath" | Write-Host }
 "  Split mode: layer (pipelined across iGPU + dGPU)" | Write-Host
 "  Tensor split: 0.78,0.22 (iGPU gets ~78%, dGPU gets ~22%)" | Write-Host
 "" | Write-Host
-"  GPU 0 (iGPU): AMD Radeon 8060S Graphics  — 87.9 GB VRAM" | Write-Host
+"  GPU 0 (iGPU): AMD Radeon 8060S Graphics  — 64.00 GiB measured UMA aperture (not dedicated VRAM; UMA)" | Write-Host
 "  GPU 1 (dGPU): AMD Radeon RX 7900 XTX     — 24.0 GB VRAM" | Write-Host
-"  Total VRAM:   111.9 GB" | Write-Host
+"  Real ceiling: 63.65 GiB shared system RAM + 23.98 GiB dedicated = 87.63 GiB (not additive as two VRAM pools)" | Write-Host
 "" | Write-Host
 "  NOTE: NO_PEER_COPY=1 — layer boundaries stage through host RAM." | Write-Host -ForegroundColor Yellow
 "  Expect 2-4x slower than single-GPU. Use only when the model" | Write-Host -ForegroundColor Yellow
@@ -116,7 +116,9 @@ if ($existing) {
 }
 
 # --- Build arguments ---
-# Tensor split: iGPU (87.9 GB) gets 87.9/(87.9+24.0) = 0.785, dGPU gets 0.215
+# Tensor split: iGPU (64 GiB UMA aperture) gets 64/(64+24) ~= 0.785 -> use 0.78,0.22
+# (practically the same as the old 87.9-based 0.785 figure; the UMA aperture is the
+# physically bounded carve-out, so the split ratio is computed against it).
 $args = @(
     "-m", $modelPath,
     "--split-mode", "layer",
