@@ -60,3 +60,31 @@ Describe 'start-strata-autoboot.ps1' {
         Remove-Item $tmp -Force -ErrorAction SilentlyContinue
     }
 }
+
+Describe 'register/unregister-strata-autoboot.ps1' {
+    It 'register is dry-run by default (exit 0, no task created)' {
+        $out = pwsh -NoProfile -File (Join-Path $RepoRoot 'register-strata-autoboot.ps1') 2>&1
+        $LASTEXITCODE | Should -Be 0
+        ($out | Out-String) | Should -Match 'dry-run'
+        Get-ScheduledTask -TaskName 'Strata Server (autoboot)' -ErrorAction SilentlyContinue |
+            Should -BeNullOrEmpty
+    }
+
+    It 'register pins the trigger, principal, and silence mechanism' {
+        $text = Get-Content (Join-Path $RepoRoot 'register-strata-autoboot.ps1') -Raw
+        $text | Should -Match 'AtStartup'
+        $text | Should -Match "SYSTEM"
+        $text | Should -Match 'RunLevel Highest'
+        $text | Should -Match '\[switch\]\$Apply'
+        $text | Should -Match '\[switch\]\$Elevate'
+    }
+
+    It 'unregister is dry-run by default and mutates nothing' {
+        $out = pwsh -NoProfile -File (Join-Path $RepoRoot 'unregister-strata-autoboot.ps1') 2>&1
+        $LASTEXITCODE | Should -Be 0
+        ($out | Out-String) | Should -Match 'dry-run|nothing to do'
+        $text = Get-Content (Join-Path $RepoRoot 'unregister-strata-autoboot.ps1') -Raw
+        $text | Should -Match 'Unregister-ScheduledTask'
+        $text | Should -Match '\[switch\]\$Apply'
+    }
+}
