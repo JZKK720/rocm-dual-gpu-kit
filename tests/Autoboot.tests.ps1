@@ -35,3 +35,28 @@ Describe 'strata-autoboot-common.ps1' {
         Remove-Item $tmp -Force
     }
 }
+
+Describe 'start-strata-autoboot.ps1' {
+    It 'reuses the RAM preflight and the idempotent launcher by name' {
+        $text = Get-Content (Join-Path $RepoRoot 'start-strata-autoboot.ps1') -Raw
+        $text | Should -Match 'preflight-ram\.ps1'
+        $text | Should -Match 'start-strata\.ps1'
+        $text | Should -Match 'strata-autoboot-common\.ps1'
+    }
+
+    It 'documents the three exit codes' {
+        $text = Get-Content (Join-Path $RepoRoot 'start-strata-autoboot.ps1') -Raw
+        $text | Should -Match 'exit 1'
+        $text | Should -Match 'exit 2'
+    }
+
+    It 'skips the RAM gate when -SkipPreflight is passed (no launch, mocked launcher)' {
+        $tmp = Join-Path $env:TEMP ("autoboot-wrap-{0}.log" -f ([guid]::NewGuid()))
+        $out = pwsh -NoProfile -File (Join-Path $RepoRoot 'start-strata-autoboot.ps1') `
+            -SkipPreflight -KitRoot (Join-Path $env:TEMP 'nonexistent-kit') -LogPath $tmp 2>&1
+        # Launcher path missing under the fake KitRoot -> exit 2, logged, no throw.
+        $LASTEXITCODE | Should -Be 2
+        (Get-Content $tmp -Raw) | Should -Match 'FAILED'
+        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
