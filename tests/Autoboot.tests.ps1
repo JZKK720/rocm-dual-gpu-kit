@@ -88,3 +88,13 @@ Describe 'register/unregister-strata-autoboot.ps1' {
         $text | Should -Match '\[switch\]\$Apply'
     }
 }
+
+Describe 'kit.json autoboot entry points' {
+    It 'registers the three autoboot entry points and they resolve' {
+        $kit = Get-Content (Join-Path $RepoRoot 'kit.json') -Raw | ConvertFrom-Json
+        foreach ($k in @('start_strata_autoboot','register_strata_autoboot','unregister_strata_autoboot')) {
+            $kit.entry_points.$k | Should -Not -BeNullOrEmpty -Because "entry_points.$k must exist"
+            Test-Path (Join-Path $RepoRoot $kit.entry_points.$k) | Should -BeTrue
+        }
+    }
+}
