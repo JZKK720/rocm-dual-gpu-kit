@@ -213,7 +213,7 @@ Concurrent requests to different models run in parallel on different GPUs.
 
 ```mermaid
 graph TD
-    A["Model needs 40 GB"] --> B{"Fits in iGPU 88 GB?"}
+    A["Model needs 40 GB"] --> B{"Fits in the iGPU's 64.00 GiB aperture?"}
     B -->|"Yes — current setup"| C["⚡ Full GPU speed<br/>~50-100 tok/s"]
     B -->|"No — 32 GB iGPU"| D{"Fits in dGPU 24 GB?"}
     D -->|"No"| E["🐢 CPU overflow<br/>~2-5 tok/s"]
@@ -222,8 +222,10 @@ graph TD
 
 | Layer | Bandwidth | Role |
 |---|---|---|
-| **GPU VRAM** (iGPU 88 GB / dGPU 24 GB) | ~500 GB/s | Matrix math in parallel — fast |
-| **System RAM** (64 GB DDR5) | ~90 GB/s | CPU overflow — 10-50x slower than GPU |
+| **GPU VRAM** (iGPU 64.00 GiB UMA aperture / dGPU 24 GB dedicated) | ~500 GB/s | Matrix math in parallel — fast |
+| **System RAM** (64.00 GiB DDR5, shared with the iGPU) | ~90 GB/s | CPU overflow — 10-50x slower than GPU |
+
+The iGPU has no dedicated memory: it is a UMA device drawing from the same physical RAM as the CPU, and its `qwMemorySize` is exactly 64.00 GiB. iGPU and dGPU memory are therefore not additive — the real ceiling is 63.65 GiB shared + 23.98 GiB dedicated = 87.63 GiB. Full measurements: [scan/FINDINGS.md](scan/FINDINGS.md).
 | **NPU** (XDNA2 on Strix Halo) | ~10-100 GB/s | **Third accelerator** via Lemonade + FastFlowLM (v1.3.0) — not used by Ollama/llama.cpp |
 
 ## NPU acceleration via Lemonade (v1.3.0)

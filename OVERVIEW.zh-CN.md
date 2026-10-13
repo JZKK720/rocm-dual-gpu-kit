@@ -22,7 +22,7 @@
 
 | GPU | 是什么 | 内存 |
 |---|---|---|
-| **iGPU**（集成显卡） | 内置在处理器芯片中 | 共享系统内存（Strix Halo 上最高 88 GB） |
+| **iGPU**（集成显卡） | 内置在处理器芯片中 | 无独立显存 —— UMA 设备，与 CPU 共用系统内存；实测可用 aperture 为 64.00 GiB |
 | **dGPU**（独立显卡） | 单独的显卡 | 有自己的专用内存（如 RX 7900 XTX 的 24 GB） |
 
 问题在于：AMD 的 ROCm 软件在 Windows 上不会自动配置两块 GPU 同时工作。每块 GPU 需要不同的软件设置，而且它们之间不能直接共享内存。
@@ -49,7 +49,7 @@ AMD 把大多数 iGPU+dGPU 组合标记为**"非对等"（non-peers）**—— �
 
 对于通过 Ollama 运行本地 AI 模型（如 Gemma、Qwen 等）：
 
-- **同时运行两个模型**：在 iGPU（88 GB —— 几乎能容纳任何模型）上加载一个大模型，在 dGPU（24 GB）上加载一个小模型。两者同时运行，为不同用户或任务并行服务。
+- **同时运行两个模型**：在 iGPU（实测 64.00 GiB aperture —— 能容纳大多数模型）上加载一个大模型，在 dGPU（24 GB）上加载一个小模型。两者同时运行，为不同用户或任务并行服务。
 - **单个模型**：完全在 iGPU 上运行，其内存足以容纳大多数高达约 700 亿参数的模型。
 
 ## 验证了什么？
@@ -59,16 +59,18 @@ AMD 把大多数 iGPU+dGPU 组合标记为**"非对等"（non-peers）**—— �
 | 组件 | 详情 |
 |---|---|
 | **处理器** | AMD Ryzen AI MAX+ 395（Strix Halo） |
-| **iGPU** | AMD Radeon 8060S Graphics（gfx1151）— 88 GB 共享内存 |
+| **iGPU** | AMD Radeon 8060S Graphics（gfx1151）— UMA，无独立显存；实测 64.00 GiB aperture |
 | **dGPU** | AMD Radeon RX 7900 XTX（gfx1100）— 24 GB 专用内存 |
-| **软件** | AMD HIP SDK 7.1.0、TheRock 7.13.0、Ollama 0.30.11 |
+| **软件** | AMD HIP SDK 7.1.0、TheRock 7.13.0、Ollama 0.34.1 |
 | **驱动** | AMD Adrenalin 32.0.31019.2002 |
 
 ## 性能：预期效果
 
 ![性能瓶颈层级图](diagram.png)
 
-**核心结论**：iGPU 的 88 GB 共享内存是这台机器最大的优势。它几乎可以把任何 AI 模型完整放入高速 GPU 内存中。dGPU 则提供了第二条通道，可以同时运行另一个不同的模型。
+**核心结论**：iGPU 实测的 64.00 GiB 系统内存 aperture 是这台机器最大的优势 —— 它能把大多数 AI 模型完整放入高速 GPU 内存中。dGPU 则提供了第二条通道，可以同时运行另一个不同的模型。
+
+两者**不可相加**：iGPU 是 UMA 设备，没有独立显存，因此真实上限是 63.65 GiB 共享系统内存 + 23.98 GiB dGPU 专用显存 = 87.63 GiB。完整实测数据见 [scan/FINDINGS.md](scan/FINDINGS.md)。
 
 ## 什么做不到？
 

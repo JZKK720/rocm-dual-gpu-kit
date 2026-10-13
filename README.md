@@ -24,7 +24,7 @@ Many modern AMD computers have **two GPUs built in**:
 
 | GPU | What it is | Memory |
 |---|---|---|
-| **iGPU** (integrated) | Built into the processor | Shares system memory (up to 88 GB on Strix Halo) |
+| **iGPU** (integrated) | Built into the processor | No dedicated memory — UMA device drawing from system RAM; measured aperture 64.00 GiB |
 | **dGPU** (discrete) | A separate graphics card | Has its own dedicated memory (e.g., 24 GB on RX 7900 XTX) |
 
 The problem: AMD's ROCm software doesn't automatically configure both GPUs to work at the same time on Windows. Each GPU needs a different software setup, and they can't directly share memory with each other.
@@ -49,7 +49,7 @@ AMD marks most iGPU+dGPU pairs as **"non-peers"** — they can't directly copy d
 
 For running local AI models through Ollama, LM Studio, or Lemonade Server:
 
-- **Two models at once**: Load one large model on the iGPU (88 GB — fits almost any model) and one smaller model on the dGPU (24 GB). Both run at the same time, serving different users or tasks in parallel.
+- **Two models at once**: Load one large model on the iGPU (64.00 GiB measured aperture — fits most models) and one smaller model on the dGPU (24 GB). Both run at the same time, serving different users or tasks in parallel.
 - **Single model**: Runs entirely on the iGPU, which has enough memory for most models up to ~70 billion parameters.
 - **NPU support**: LM Studio and Lemonade Server support the NPU (XDNA accelerator), which can offload part of the AI inference workload alongside the GPUs.
 
@@ -61,7 +61,9 @@ The purpose of adding a dGPU is not to reduce iGPU memory, but to **share the he
 
 ![Performance bottleneck hierarchy](diagram.png)
 
-**The key takeaway**: The iGPU's 88 GB of shared memory is the biggest advantage of this machine. It can hold almost any AI model entirely in fast GPU memory. The dGPU adds a second lane for running a different model at the same time.
+**The key takeaway**: The iGPU's measured 64.00 GiB aperture over system RAM is the biggest advantage of this machine — it can hold most AI models entirely in fast GPU memory. The dGPU adds a second lane for running a different model at the same time.
+
+The two are **not additive**. The iGPU is a UMA device with no dedicated memory, so the real ceiling is 63.65 GiB shared system RAM + 23.98 GiB dedicated dGPU = 87.63 GiB. Full measurements and the correction history: [scan/FINDINGS.md](scan/FINDINGS.md).
 
 ## What does NOT work?
 
@@ -74,10 +76,10 @@ The purpose of adding a dGPU is not to reduce iGPU memory, but to **share the he
 | Component | Detail |
 |---|---|
 | **Processor** | AMD Ryzen AI MAX+ 395 (Strix Halo) |
-| **iGPU** | AMD Radeon 8060S Graphics (gfx1151) — 88 GB shared memory |
+| **iGPU** | AMD Radeon 8060S Graphics (gfx1151) — UMA, no dedicated memory; 64.00 GiB measured aperture |
 | **dGPU** | AMD Radeon RX 7900 XTX (gfx1100) — 24 GB dedicated memory |
 | **NPU** | AMD XDNA2 (Strix Halo) — third accelerator via Lemonade + FastFlowLM (v1.3.0) |
-| **Software** | AMD HIP SDK 7.1.0, TheRock 7.13.0, Ollama 0.30.11, Lemonade 2026.39.1 |
+| **Software** | AMD HIP SDK 7.1.0, TheRock 7.13.0, Ollama 0.34.1, Lemonade 2026.39.1 |
 | **Driver** | AMD Adrenalin 32.0.31019.2002 |
 
 ## Who is this for?
