@@ -162,4 +162,22 @@ Describe 'start-strata.ps1' {
         $text | Should -Match '(?s)function Test-StrataUp\s*\{.*loaded.*\}'
         $text | Should -Match '\[bool\]\$h\.loaded'
     }
+
+    It 'resolves the engine from engine\strata.exe and never launches a non-strata exe' {
+        # Regression: the old fallback globbed *.exe and once selected cmake-gui.exe.
+        $tmp = Join-Path $env:TEMP ("strataprobe-{0}" -f ([guid]::NewGuid()))
+        New-Item -ItemType Directory -Path (Join-Path $tmp 'engine') -Force | Out-Null
+        Set-Content (Join-Path $tmp 'engine\strata.exe') ''            # expected pick
+        Set-Content (Join-Path $tmp 'cmake-gui.exe') ''                # decoy sibling
+        $resolved = Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Resolve-StrataLauncher' -Arguments @($tmp)
+        $resolved | Should -Be (Join-Path $tmp 'engine\strata.exe')
+        Remove-Item $tmp -Recurse -Force
+    }
+
+    It 'falls back to a strata-named root exe when engine\ is absent, and refuses decoys' {
+        $text = Get-Content $startStrataPath -Raw
+        $text | Should -Match 'Join-Path \$Root ''strata\.exe'''
+        $text | Should -Match 'strata\*\.exe'
+        $text | Should -Not -Match 'Filter ''\*\.exe'''
+    }
 }

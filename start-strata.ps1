@@ -77,6 +77,21 @@ function Test-StrataUp {
     } catch { return $false }
 }
 
+# Resolve the engine binary. The reference layout puts it at engine\strata.exe;
+# a bare strata.exe at the root is also accepted. The recursive fallback accepts
+# only a strata-named binary, so a sibling tool (cmake-gui.exe, ffmpeg.exe) can
+# never be launched by mistake.
+function Resolve-StrataLauncher {
+    param([Parameter(Mandatory)] [string]$Root)
+    foreach ($candidate in @((Join-Path $Root 'engine\strata.exe'), (Join-Path $Root 'strata.exe'))) {
+        if (Test-Path $candidate) { return $candidate }
+    }
+    $fallback = Get-ChildItem $Root -Filter 'strata*.exe' -Recurse -ErrorAction SilentlyContinue |
+        Sort-Object FullName | Select-Object -First 1 -ExpandProperty FullName
+    if ($fallback) { return $fallback }
+    throw "No Strata executable found under $Root (looked for engine\strata.exe, strata.exe, strata*.exe)"
+}
+
 "" | Write-Host
 "=== start-strata ($Base) ===" | Write-Host -ForegroundColor Cyan
 
@@ -95,13 +110,7 @@ if (Test-StrataUp) {
 }
 
 # 2. Start it
-$launcher = Join-Path $StrataRoot 'strata.exe'
-if (-not (Test-Path $launcher)) {
-    # tolerate repo-layout variants
-    $launcher = Get-ChildItem $StrataRoot -Filter '*.exe' -Recurse -ErrorAction SilentlyContinue |
-        Select-Object -First 1 -ExpandProperty FullName
-}
-if (-not $launcher) { throw "No Strata executable found under $StrataRoot" }
+$launcher = Resolve-StrataLauncher -Root $StrataRoot
 
 $extraList = @()
 if ($ExtraArgs) { $extraList = Parse-SafeStrataArgs $ExtraArgs }
