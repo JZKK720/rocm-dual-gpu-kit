@@ -71,40 +71,40 @@ harnesses here already do).
 
 ## Autostart (boot-time, silent)
 
-`start-strata.ps1` is manual. To start Strata unattended on every reboot:
+`start-strata.ps1` is manual. To start Strata unattended on every reboot, pick
+one of two registration modes:
 
-    pwsh -File register-strata-autoboot.ps1 -Apply -Elevate
+| Mode | Command | Trigger | Principal | Elevation |
+|---|---|---|---|---|
+| SYSTEM (boot, pre-login) | `register-strata-autoboot.ps1 -Apply -Elevate` | At startup | SYSTEM / Highest | **required** (UAC) |
+| User (per-login) | `register-strata-autoboot.ps1 -User -Apply` | At log on | you / Interactive | **none** |
 
-That registers the task **Strata Server (autoboot)**:
+Both register the task **Strata Server (autoboot)** with action
+`conhost.exe --headless pwsh.exe -NoProfile -File start-strata-autoboot.ps1`
+— headless, so no console window can appear. The wrapper runs
+`preflight-ram.ps1` (abort if under 45 GB Available), then `start-strata.ps1`
+(idempotent: health-check, start, warm-up), and logs the verdict to
+`C:\Strata\repo\strata-autoboot.log` (exit 0 served+warm, 1 low RAM, 2 load failed).
 
-- Trigger: **At startup** (runs before any logon — a logon task would not fire on
-  a box with autologon off, which is the case here).
-- Principal: **SYSTEM**, RunLevel Highest.
-- Action: `conhost.exe --headless pwsh.exe -NoProfile -File start-strata-autoboot.ps1`
-  — headless, so no console window can appear.
+**Which mode?** SYSTEM fires before any logon (true "on reboot"), but runs in
+session 0 where the HIP/WDDM GPU context is unproven. The user/AtLogOn mode runs
+in the interactive desktop session — the safer bet for GPU access — and needs no
+elevation. Verify either one without rebooting:
 
-The wrapper runs `preflight-ram.ps1` (abort if under 45 GB Available), then
-`start-strata.ps1` (idempotent: health-check, start, warm-up), and logs the
-verdict to `C:\Strata\repo\strata-autoboot.log` (exit 0 served+warm, 1 low RAM,
-2 load failed).
-
-**Caveat / fallback:** SYSTEM runs in session 0. If the engine cannot obtain the
-GPU context there, switch the trigger to an **At logon** task and enable autologon
-(`start-strata-autoboot.ps1` itself is unchanged; only the trigger differs).
-Verify a boot-start without rebooting:
-
-    Stop-ScheduledTask -TaskName 'Strata Server (autoboot)'
-    Start-ScheduledTask -TaskName 'Strata Server (autoboot)'
-    Invoke-RestMethod http://127.0.0.1:8095/health   # loaded:true
+    Start-ScheduledTask -TaskName 'Strata Server (autoboot)'   # may need elevation for a SYSTEM task
+    Invoke-RestMethod http://127.0.0.1:8095/health             # loaded:true
 
 Remove it with `pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate`.
 
 **Status (2026-10-13):** scripts and tests are in place and green (full suite
-55 tests). Verified in the authoring session: register/unregister dry-run
-(no mutation), the wrapper's preflight-abort chain (exit 1 with a logged
-verdict), and the exact task action string. **Not yet verified:** the elevated
-registration and the SYSTEM session-0 GPU context — registration needs a UAC
-consent click, which was unavailable. To finish: run
-`pwsh -File register-strata-autoboot.ps1 -Apply -Elevate` and accept the prompt,
-then confirm `http://127.0.0.1:8095/health` returns `loaded:true` after a boot
-(or via the Stop/Start-ScheduledTask rehearsal above).
+56 tests). Verified: register/unregister dry-run (no mutation), the `-User`
+no-elevation mode (dry-run shows `Elevation : not required`), the wrapper's
+preflight-abort chain (exit 1 with a logged verdict), and the exact task action
+string. **A `Strata Server (autoboot)` task now appears to exist** — `schtasks`
+reports "Access is denied" for that name (a nonexistent name reports "cannot find
+the file specified"), so the earlier elevated registration evidently succeeded
+and is ACL-protected from non-elevated shells. Not yet verified: the SYSTEM
+session-0 GPU context. From an elevated shell, confirm with
+`Get-ScheduledTask -TaskName 'Strata Server (autoboot)'`, then run the
+Start-ScheduledTask + `/health` rehearsal above; if it fails, re-register with
+`-User` (At log on).

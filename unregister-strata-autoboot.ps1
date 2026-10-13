@@ -27,7 +27,9 @@ if (-not $Apply) {
 }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $isAdmin) {
+$isSystem = $task.Principal.UserId -eq 'SYSTEM'
+
+if (-not $isAdmin -and $isSystem) {
     if ($Elevate) {
         $pwshPath = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
         if (-not $pwshPath) { $pwshPath = (Get-Command powershell.exe).Source }
@@ -39,6 +41,10 @@ if (-not $isAdmin) {
     throw "removing a SYSTEM task requires elevation. Pass -Elevate or run elevated."
 }
 
-Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-"  removed: $TaskName" | Write-Host -ForegroundColor Green
-exit 0
+try {
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
+    "  removed: $TaskName" | Write-Host -ForegroundColor Green
+    exit 0
+} catch {
+    throw "could not remove '$TaskName': $($_.Exception.Message). If it is a SYSTEM task, pass -Elevate."
+}

@@ -79,6 +79,16 @@ Describe 'register/unregister-strata-autoboot.ps1' {
         $text | Should -Match '\[switch\]\$Elevate'
     }
 
+    It 'register supports the no-elevation -User logon mode' {
+        $text = Get-Content (Join-Path $RepoRoot 'register-strata-autoboot.ps1') -Raw
+        $text | Should -Match '\[switch\]\$User'
+        $text | Should -Match 'AtLogOn'
+        $text | Should -Match 'Interactive'
+        $out = pwsh -NoProfile -File (Join-Path $RepoRoot 'register-strata-autoboot.ps1') -User 2>&1
+        $LASTEXITCODE | Should -Be 0
+        ($out | Out-String) | Should -Match 'Elevation : not required'
+    }
+
     It 'unregister is dry-run by default and mutates nothing' {
         $out = pwsh -NoProfile -File (Join-Path $RepoRoot 'unregister-strata-autoboot.ps1') 2>&1
         $LASTEXITCODE | Should -Be 0
