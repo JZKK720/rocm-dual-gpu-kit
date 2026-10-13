@@ -17,5 +17,5 @@ audit/
 
 # Build/bench artifacts
 *.exe
-scan/results/
+bench/results/
 mdpdf.log

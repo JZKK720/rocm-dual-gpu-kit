@@ -56,6 +56,13 @@ Describe 'cap-pagefile.ps1' {
         $text | Should -Match 'computersystem.*AutomaticManagedPagefile|Win32_PageFileSetting' -Because 'the apply path must exist but is only reached with -Apply'
     }
 
+    It 'validates -MaxGB against nonsense values (0 or negative must fail fast)' {
+        $out = pwsh -NoProfile -File $pagefilePath -MaxGB 0 2>&1
+        $LASTEXITCODE | Should -Not -Be 0
+        $out = pwsh -NoProfile -File $pagefilePath -MaxGB -5 2>&1
+        $LASTEXITCODE | Should -Not -Be 0
+    }
+
     It 'dry-run path performs no Set-CimInstance and exits 0 wording' {
         $before = (Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue) | Measure-Object
         $countBefore = $before.Count
@@ -122,5 +129,37 @@ Describe 'start-strata.ps1' {
         $result = Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Invoke-Warmup' -Arguments @('http://127.0.0.1:1', 1)
         $result | Should -BeFalse
         $script:__mockIRMran | Should -Be 2   # 1 initial + 1 retry
+    }
+
+    It 'warm-up does NOT trust /health alone: it waits for loaded:true then issues one real completion request' {
+        # Review finding: a bare /health 200 with loaded:false is not "serving".
+        # Sequence the mock to mirror the failure chain:
+        #   /health -> 200 { loaded = $false }   (health answers, model still paging in)
+        #   /health -> 200 { loaded = $true }    (load complete)
+        #   /v1/chat/completions -> OK            (real request absorbs the stall)
+        # Invoke-Warmup must not return before the real request, and must not
+        # accept the loaded:false health body.
+        $script:__seen = @()
+        function Invoke-RestMethod { param($Uri, $Method, $Body, $TimeoutSec)
+            $script:__seen += $Uri
+            if ($Uri -match '/health$') {
+                if ($script:__seen.Count -eq 1) { return [pscustomobject]@{ loaded = $false } }
+                return [pscustomobject]@{ loaded = $true }
+            }
+            if ($Uri -match '/v1/chat/completions$') { return [pscustomobject]@{ ok = $true } }
+            throw "unexpected URI $Uri"
+        }
+        $result = Invoke-ScriptFunction -ScriptPath $startStrataPath -FunctionName 'Invoke-Warmup' -Arguments @('http://mock:8095', 1)
+        $result | Should -BeTrue
+        ($script:__seen -join ';') | Should -Match '/v1/chat/completions' -Because 'warm-up must absorb the first real request, not stop at /health'
+        ($script:__seen | Where-Object { $_ -match '/health$' } | Measure-Object).Count | Should -Be 2
+    }
+
+    It 'idempotency distinguishes up-but-unloaded (proceeds to warm) from up-and-loaded (skips start)' {
+        # Test-StrataUp must require loaded:true, and the caller must invoke warm-up
+        # on an up-but-idle server rather than blindly exiting.
+        $text = Get-Content $startStrataPath -Raw
+        $text | Should -Match '(?s)function Test-StrataUp\s*\{.*loaded.*\}'
+        $text | Should -Match '\[bool\]\$h\.loaded'
     }
 }

@@ -30,14 +30,38 @@ function Parse-SafeStrataArgs {
     return @($Extra -split '\s+' | Where-Object { $_ })
 }
 
-# Post-load warm-up: issue one health/loaded request with retries.
-# Returns $true once the endpoint answers, $false after 1 + $retries attempts.
+# Post-load warm-up. /health alone is NOT a serving guarantee (the health
+# endpoint can answer 200 with loaded:false while the model is still paging
+# in, and loaded:true can be stale — Strata issue #29: the first real request
+# after load can stall 60 s). So: poll /health until loaded:true, then issue
+# ONE small real completion request to absorb the stall, with the retry
+# budget applied to the whole cycle. Returns $true only after a real request
+# succeeds.
 function Invoke-Warmup {
     param([Parameter(Mandatory)] [string]$Base, [int]$Retries = 1)
     $attempts = 1 + [Math]::Max(0, $Retries)
     for ($i = 1; $i -le $attempts; $i++) {
         try {
-            $null = Invoke-RestMethod -Uri "$Base/health" -Method Get -TimeoutSec 600
+            # 1. Wait for the model to actually load.
+            $loaded = $false
+            for ($p = 0; $p -lt 120; $p++) {
+                $h = Invoke-RestMethod -Uri "$Base/health" -Method Get -TimeoutSec 600
+                if ($h.loaded) { $loaded = $true; break }
+                Start-Sleep -Seconds 2
+            }
+            if (-not $loaded) { throw "server up but model never reported loaded" }
+
+            # 2. One real request: this is what absorbs the first-request stall.
+            $body = @{
+                model            = 'strata'
+                messages         = @(@{ role = 'user'; content = 'warmup ping. Reply with: ok' })
+                max_tokens       = 4
+                temperature      = 0
+                reasoning_effort = 'none'
+                stream           = $false
+            } | ConvertTo-Json -Depth 5
+            $null = Invoke-RestMethod -Uri "$Base/v1/chat/completions" -Method Post `
+                -Body $body -ContentType 'application/json' -TimeoutSec 600
             return $true
         } catch {
             if ($i -lt $attempts) { Start-Sleep -Seconds 2 }
@@ -56,10 +80,18 @@ function Test-StrataUp {
 "" | Write-Host
 "=== start-strata ($Base) ===" | Write-Host -ForegroundColor Cyan
 
-# 1. Idempotency: already up?
+# 1. Idempotency. Up-but-idle servers (health reachable, loaded:false) are NOT
+# "already serving" — fall through to warm-up instead of exiting, so an idle
+# instance gets loaded rather than the caller believing it is served.
 if (Test-StrataUp) {
-    "  Strata already up and loaded at $Base — nothing to do." | Write-Host -ForegroundColor Green
-    exit 0
+    "  Strata already up and loaded at $Base — skipping start, running warm-up." | Write-Host -ForegroundColor Green
+    $warmed = Invoke-Warmup -Base $Base -Retries 1
+    if ($warmed) {
+        "  Warm-up OK — Strata is serving at $Base." | Write-Host -ForegroundColor Green
+        exit 0
+    }
+    "  Server was up but warm-up FAILED (model never loaded or request stalled). Check the Strata log." | Write-Host -ForegroundColor Red
+    exit 1
 }
 
 # 2. Start it

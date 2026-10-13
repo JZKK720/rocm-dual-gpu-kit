@@ -16,7 +16,7 @@
 # =============================================================================
 # start-dual-gpu-ollama.ps1
 # Option 1: Run Ollama with two models loaded simultaneously — one on the
-# iGPU (87 GB VRAM) and one on the dGPU (24 GB VRAM).
+# iGPU (64.00 GiB measured UMA aperture) and one on the dGPU (24 GB VRAM).
 #
 # This sets the Ollama env vars so the scheduler allows 2 models resident
 # at once. Ollama's scheduler picks one GPU per model, so with 2 models
@@ -28,7 +28,7 @@
 #
 # After starting, load two models in separate terminals:
 #   ollama run gemma4:12b-it-q8_0    # ~12 GB, will land on dGPU (24 GB)
-#   ollama run gemma4:26b-a4b-it-q8_0  # ~28 GB, will land on iGPU (87 GB)
+#   ollama run gemma4:26b-a4b-it-q8_0  # ~28 GB, will land on iGPU (64.00 GiB UMA aperture)
 #
 # Then concurrent requests to different models run on different GPUs.
 
@@ -66,7 +66,7 @@ $env:OLLAMA_NUM_PARALLEL = "1"
 $env:OLLAMA_KEEP_ALIVE = "30m"
 # Bind to all interfaces (consistent with existing config)
 $env:OLLAMA_HOST = "0.0.0.0:11434"
-# Enable iGPU (the 87 GB Strix Halo iGPU is our workhorse)
+# Enable iGPU (the 64.00 GiB UMA aperture Strix Halo iGPU is our workhorse)
 $env:OLLAMA_IGPU_ENABLE = "1"
 # Enable high-performance Flash Attention
 $env:OLLAMA_FLASH_ATTENTION = "1"
@@ -123,7 +123,7 @@ if ($proc.HasExited) {
 
 "" | Write-Host
 "=== Next steps ===" | Write-Host
-"  1. Load the large model (lands on iGPU 87 GB):" | Write-Host
+"  1. Load the large model (lands on iGPU, 64.00 GiB UMA aperture):" | Write-Host
 "     ollama run gemma4:26b-a4b-it-q8_0" | Write-Host
 "" | Write-Host
 "  2. In a SECOND terminal, load the small model (lands on dGPU 24 GB):" | Write-Host

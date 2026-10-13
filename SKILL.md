@@ -165,6 +165,7 @@ If anything fails, the `Known issues` section in README.md covers:
 - [README.ja-JP.md](README.ja-JP.md) — 日本語
 - [README.ko-KR.md](README.ko-KR.md) — 한국어
 - [AGENTS.md](AGENTS.md) — quick-start contract for any coding agent
+- [bench/FINDINGS.md](bench/FINDINGS.md) — measured findings that override stale doc claims (UMA aperture 64.00 GiB, non-additive, ceiling 87.63 GiB)
 - [LICENSE](LICENSE) — Apache 2.0 full text
 - [NOTICE](NOTICE) — copyright + attribution
 - [kit.json](kit.json) — machine-readable metadata
@@ -191,11 +192,11 @@ This proves: direct peer access is not supported (non-peers), but `hipMemcpyPeer
 Run `configure-ollama-dual-gpu.ps1`. It sets user-level env vars and gracefully restarts the Ollama tray app:
 
 - `OLLAMA_MAX_LOADED_MODELS=2` — two models in VRAM simultaneously
-- `OLLAMA_IGPU_ENABLE=1` — enable the iGPU (87 GB VRAM)
+- `OLLAMA_IGPU_ENABLE=1` — enable the iGPU (64.00 GiB measured UMA aperture)
 - `HIP_VISIBLE_DEVICES=0,1` — both GPUs visible
 
 After running it, load two models in separate terminals:
-- Large model (e.g., `gemma4:26b-a4b-it-q8_0`, ~28 GB) → lands on iGPU (87 GB)
+- Large model (e.g., `gemma4:26b-a4b-it-q8_0`, ~28 GB) → lands on iGPU (64.00 GiB UMA aperture)
 - Small model (e.g., `gemma4:12b-it-q8_0`, ~12 GB) → lands on dGPU (24 GB)
 
 Concurrent requests to different models run in parallel on different GPUs.

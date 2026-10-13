@@ -13,9 +13,9 @@ BeforeAll {
 }
 
 Describe 'Core-script VRAM print strings' {
-    It 'the three core scripts carry no stale 87.9 GB / 88 GB print strings' {
+    It 'the three core scripts carry no stale 87.9 GB / 88 GB / bare 87 GB print strings' {
         foreach ($s in $Scripts) {
-            $hits = Select-String -Path (Join-Path $RepoRoot $s) -Pattern '87\.9 GB|88 GB'
+            $hits = Select-String -Path (Join-Path $RepoRoot $s) -Pattern '87\.9 GB|88 GB|87 GB(?!\.)'
             $hits | Should -BeNullOrEmpty -Because "$s must not print stale VRAM figures"
         }
     }

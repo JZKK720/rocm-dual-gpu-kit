@@ -12,6 +12,7 @@
 # grew 14.6 -> 192 GB after a 125B-model load attempt.
 
 param(
+    [ValidateRange(1, 512)]
     [int]$MaxGB = 64,
     [switch]$Apply
 )

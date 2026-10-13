@@ -150,11 +150,11 @@ Ollama's scheduler is **architecturally single-GPU-per-model**:
 
 `configure-ollama-dual-gpu.ps1` sets user-level env vars and restarts the Ollama tray app:
 - `OLLAMA_MAX_LOADED_MODELS=2` — allow 2 models in VRAM simultaneously
-- `OLLAMA_IGPU_ENABLE=1` — enable the iGPU (87 GB VRAM)
+- `OLLAMA_IGPU_ENABLE=1` — enable the iGPU (64.00 GiB measured UMA aperture)
 - `HIP_VISIBLE_DEVICES=0,1` — both GPUs visible
 
 After running it, load two models:
-- Large model (e.g., gemma4:26b, ~28 GB) → lands on iGPU (87 GB)
+- Large model (e.g., gemma4:26b, ~28 GB) → lands on iGPU (64.00 GiB UMA aperture)
 - Small model (e.g., gemma4:12b, ~12 GB) → lands on dGPU (24 GB)
 
 Concurrent requests to different models run in parallel on different GPUs.
@@ -169,11 +169,13 @@ Revert: `.\configure-ollama-dual-gpu.ps1 -Revert`
 
 | Workload | Best approach |
 |---|---|
-| Single large model (≤ 87 GB) | Use iGPU alone (87 GB VRAM fits most models) |
+| Single large model (fits the 64.00 GiB UMA aperture) | Use iGPU alone — most models up to ~70B parameters |
 | Multiple users / models | Option 1: two models, two GPUs (`configure-ollama-dual-gpu.ps1`) |
-| Model too large for iGPU alone | Reduce context size or use Q4 quantization |
+| Model too large for the iGPU alone | Reduce context size or use Q4 quantization |
 
-**Do not reduce iGPU VRAM to add more system RAM.** The iGPU's 87 GB unified memory is the single biggest advantage of this box. CPU overflow is 10-50x slower than GPU. The NPU (XDNA) is not used by Ollama/llama.cpp.
+**Do not reduce iGPU VRAM to add more system RAM.** The iGPU's measured 64.00 GiB UMA aperture over shared system RAM is the single biggest advantage of this box. CPU overflow is 10-50x slower than GPU. The NPU (XDNA) is not used by Ollama/llama.cpp.
+
+The two are **not additive** (iGPU is a UMA device, real ceiling 63.65 + 23.98 = 87.63 GiB). Full measurements: [bench/FINDINGS.md](bench/FINDINGS.md).
 
 ## NPU acceleration via Lemonade (v1.3.0)
 
@@ -217,7 +219,7 @@ Verdict line `NPU DECODE: <tok/s>`; exit 0 when ≥ 10 tok/s.
 
 | Workload | Best approach |
 |---|---|
-| Single large model (≤ 87 GB) | Use iGPU alone (87 GB VRAM fits most models) |
+| Single large model (fits the 64.00 GiB UMA aperture) | Use iGPU alone — most models up to ~70B parameters |
 | Multiple users / models | Option 1: two models, two GPUs (`configure-ollama-dual-gpu.ps1`) |
 | Model too large for iGPU alone | Reduce context size or use Q4 quantization |
 | Third concurrent small model / low-power serving | NPU via `install-npu-lemonade.ps1` + `validate-npu.ps1` (85 tok/s on 0.6B) |

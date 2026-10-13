@@ -35,6 +35,8 @@
 5. 运行 `hipInfo.exe`（位于 `C:\Program\AMD\ROCm\7.1\bin\`），**记录**每块设备对应的 `gcnArchName`。这就是你 dGPU 的目标架构。例如：
 
    ```
+   # verbatim hipInfo output snapshot (2026-06): the iGPU's over-reported 87.87 GB is a WDDM
+   # aperture, not dedicated VRAM — the measured UMA aperture is 64.00 GiB (see bench/FINDINGS.md)
    device#0  Name: AMD Radeon(TM) 8060S Graphics     gcnArchName: gfx1151   87.87 GB   <- Strix Halo iGPU
    device#1  Name: AMD Radeon RX 7900 XTX             gcnArchName: gfx1100   23.98 GB   <- RDNA3 dGPU
    ```
@@ -202,7 +204,7 @@ Ollama 的调度器在架构上是**单 GPU 每模型**：
 ```
 
 运行后，加载两个模型：
-- 大模型（如 `gemma4:26b-a4b-it-q8_0`，约 28 GB）→ 落在 iGPU（87 GB）
+- 大模型（如 `gemma4:26b-a4b-it-q8_0`，约 28 GB）→ 落在 iGPU（实测 64.00 GiB UMA aperture）
 - 小模型（如 `gemma4:12b-it-q8_0`，约 12 GB）→ 落在 dGPU（24 GB）
 
 对不同模型的并发请求在不同 GPU 上并行运行。
@@ -213,19 +215,21 @@ Ollama 的调度器在架构上是**单 GPU 每模型**：
 
 | 层级 | 带宽 | 角色 |
 |---|---|---|
-| **GPU VRAM**（iGPU 88 GB / dGPU 24 GB） | ~500 GB/s | 并行矩阵运算 — 快 |
-| **系统内存**（64 GB DDR5） | ~90 GB/s | CPU 溢出 — 比 GPU 慢 10-50 倍 |
+| **GPU VRAM**（iGPU 实测 64.00 GiB UMA aperture / dGPU 24 GB 专用） | ~500 GB/s | 并行矩阵运算 — 快 |
+| **系统内存**（64 GiB DDR5，与 iGPU 共享） | ~90 GB/s | CPU 溢出 — 比 GPU 慢 10-50 倍 |
 | **NPU**（Strix Halo 上的 XDNA） | N/A | Ollama/llama.cpp **不使用** |
 
 ### 建议
 
 | 工作负载 | 最佳方案 |
 |---|---|
-| 单个大模型（≤ 87 GB） | 仅用 iGPU（87 GB VRAM 可容纳大多数模型） |
+| 单个大模型（适配 64.00 GiB UMA aperture） | 仅用 iGPU —— 最多可容纳约 700 亿参数的模型 |
 | 多用户 / 多模型 | 方案 1：双模型双 GPU（`configure-ollama-dual-gpu.ps1`） |
 | 模型对 iGPU 来说太大 | 减小上下文（`OLLAMA_CONTEXT_LENGTH=32768`）或使用 Q4 量化 |
 
-**不要为了增加系统内存而减少 iGPU VRAM。** iGPU 的 87 GB 统一内存是本机最大的优势。CPU 溢出比 GPU 慢 10-50 倍。NPU（XDNA）不被 Ollama/llama.cpp 使用。
+**不要为了增加系统内存而减少 iGPU VRAM。** iGPU 实测的 64.00 GiB UMA aperture（与系统共享内存）是本机最大的优势。CPU 溢出比 GPU 慢 10-50 倍。NPU（XDNA）不被 Ollama/llama.cpp 使用。
+
+两者**不可相加**：iGPU 是 UMA 设备，没有独立显存，因此真实上限是 63.65 GiB 共享系统内存 + 23.98 GiB dGPU 专用显存 = 87.63 GiB。完整实测数据见 [bench/FINDINGS.md](bench/FINDINGS.md)。
 
 ## 工具包文件清单
 

@@ -204,7 +204,7 @@ Ollama's scheduler is **architecturally single-GPU-per-model**:
 ```
 
 After running it, load two models:
-- Large model (e.g., `gemma4:26b-a4b-it-q8_0`, ~28 GB) → lands on iGPU (87 GB)
+- Large model (e.g., `gemma4:26b-a4b-it-q8_0`, ~28 GB) → lands on iGPU (64.00 GiB UMA aperture)
 - Small model (e.g., `gemma4:12b-it-q8_0`, ~12 GB) → lands on dGPU (24 GB)
 
 Concurrent requests to different models run in parallel on different GPUs.
@@ -224,9 +224,9 @@ graph TD
 |---|---|---|
 | **GPU VRAM** (iGPU 64.00 GiB UMA aperture / dGPU 24 GB dedicated) | ~500 GB/s | Matrix math in parallel — fast |
 | **System RAM** (64.00 GiB DDR5, shared with the iGPU) | ~90 GB/s | CPU overflow — 10-50x slower than GPU |
+| **NPU** (XDNA2 on Strix Halo) | ~10-100 GB/s | **Third accelerator** via Lemonade + FastFlowLM (v1.3.0) — not used by Ollama/llama.cpp |
 
 The iGPU has no dedicated memory: it is a UMA device drawing from the same physical RAM as the CPU, and its `qwMemorySize` is exactly 64.00 GiB. iGPU and dGPU memory are therefore not additive — the real ceiling is 63.65 GiB shared + 23.98 GiB dedicated = 87.63 GiB. Full measurements: [bench/FINDINGS.md](bench/FINDINGS.md).
-| **NPU** (XDNA2 on Strix Halo) | ~10-100 GB/s | **Third accelerator** via Lemonade + FastFlowLM (v1.3.0) — not used by Ollama/llama.cpp |
 
 ## NPU acceleration via Lemonade (v1.3.0)
 
@@ -266,12 +266,12 @@ The kit can bring the **XDNA2 NPU** (Ryzen AI MAX+ 395 series, `PCI\VEN_1022&DEV
 
 | Workload | Best approach |
 |---|---|
-| Single large model (≤ 87 GB) | Use iGPU alone (87 GB VRAM fits most models) |
+| Single large model (fits the 64.00 GiB UMA aperture) | Use iGPU alone — most models up to ~70B parameters |
 | Multiple users / models | Option 1: two models, two GPUs (`configure-ollama-dual-gpu.ps1`) |
-| Model too large for iGPU alone | Reduce context size (`OLLAMA_CONTEXT_LENGTH=32768`) or use Q4 quantization |
+| Model too large for the iGPU alone | Reduce context size (`OLLAMA_CONTEXT_LENGTH=32768`), use Q4 quantization, or serve via the Strata engine (see bench section) |
 | Third concurrent small model / low-power serving | NPU via `install-npu-lemonade.ps1` + `validate-npu.ps1` (~85 tok/s on 0.6B) |
 
-**Do not reduce iGPU VRAM to add more system RAM.** The iGPU's 87 GB unified memory is the single biggest advantage of this box. CPU overflow is 10-50x slower than GPU. The NPU (XDNA) is not used by Ollama/llama.cpp.
+**Do not reduce iGPU VRAM to add more system RAM.** The iGPU's measured 64.00 GiB UMA aperture over shared system RAM is the single biggest advantage of this box. CPU overflow is 10-50x slower than GPU. The NPU (XDNA) is not used by Ollama/llama.cpp.
 
 ## Strata serving engine (optional, fastest path)
 

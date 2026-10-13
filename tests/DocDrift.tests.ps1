@@ -5,8 +5,10 @@
 
 BeforeAll {
     $RepoRoot = Split-Path -Parent $PSScriptRoot
-    $Docs = @('README.md', 'OVERVIEW.md', 'OVERVIEW.zh-CN.md', 'TECHNICAL.md')
-    $StalePattern = '88 GB|87\.9 GB|111\.9|0\.30\.11'
+    $Docs = @('README.md', 'README.zh-CN.md', 'OVERVIEW.md', 'OVERVIEW.zh-CN.md', 'TECHNICAL.md', 'AGENTS.md', 'SKILL.md')
+    # Stale figures. hipInfo device-dump quotes ("87.87 GB") are verbatim log excerpts
+    # and are excluded via a negative lookahead so re-quoting the log stays legal.
+    $StalePattern = '88 GB|87 GB(?!\.)|87\.9 GB|111\.9|0\.30\.11'
 }
 
 Describe 'Documentation drift' {
@@ -14,7 +16,10 @@ Describe 'Documentation drift' {
         foreach ($doc in $Docs) {
             $path = Join-Path $RepoRoot $doc
             Test-Path $path | Should -BeTrue
-            $hits = Select-String -Path $path -Pattern $StalePattern
+            # Verbatim hipInfo log excerpts ("87.87 GB") are measurement snapshots, not
+            # prose claims — matched lines must not be inside them.
+            $hits = @((Select-String -Path $path -Pattern $StalePattern) |
+                Where-Object { $_.Line -notmatch '87\.87 GB' })
             $hits | Should -BeNullOrEmpty -Because "$doc must not carry stale figures"
         }
     }

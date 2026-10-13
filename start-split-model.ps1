@@ -18,7 +18,7 @@
 # Option 2: Run a single model split across both GPUs using llama-server
 # directly (bypassing Ollama's scheduler) with --split-mode layer.
 #
-# This forces llama.cpp to distribute model layers across the iGPU (87 GB)
+# This forces llama.cpp to distribute model layers across the iGPU (64.00 GiB UMA aperture)
 # and dGPU (24 GB). Because the GPUs are non-peers (NO_PEER_COPY=1), each
 # layer boundary stages through host memory — expect 2-4x slower than
 # single-GPU for most models. Only use this when a model genuinely doesn't

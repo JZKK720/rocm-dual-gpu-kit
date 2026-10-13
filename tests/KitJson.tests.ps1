@@ -11,11 +11,12 @@ BeforeAll {
 Describe 'kit.json entry_points' {
     It 'every entry_points value resolves to an existing file' {
         foreach ($prop in $kit.entry_points.PSObject.Properties) {
-            # entry_points values may be "a.ps1 / b.ps1" style; split on '/' and require
-            # at least one existing path.
+            # Most values are a single path. The multi-script form
+            # ("a.ps1 / b.ps1") needs at least one existing candidate.
+            if (Test-Path (Join-Path $RepoRoot $prop.Value)) { continue }
             $candidates = $prop.Value -split '/' |
                 ForEach-Object { $_.Trim() } |
-                Where-Object { $_ }
+                Where-Object { $_ -and $_ -like '*.ps1' }
             $exists = $candidates | Where-Object { Test-Path (Join-Path $RepoRoot $_) }
             @($exists).Count | Should -BeGreaterThan 0 -Because "entry_points.$($prop.Name) -> $($prop.Value)"
         }
