@@ -69,6 +69,22 @@ harnesses here already do).
 | `RE-EVALUATION.md` | The re-evaluation that drove kit v1.5.0 |
 | `results/` | Benchmark output (gitignored) |
 
+## Start / stop / autoboot
+
+| Action | Command |
+|---|---|
+| Start (from down) | `pwsh -File start-strata.ps1` |
+| Stop | `pwsh -File stop-strata.ps1` |
+| Stop and disable autoboot | `pwsh -File stop-strata.ps1 -IncludeTasks` |
+| Status | `Invoke-RestMethod http://127.0.0.1:8095/health` |
+| Register autoboot (SYSTEM) | `pwsh -File register-strata-autoboot.ps1 -Apply -Elevate` |
+| Register autoboot (per-login, no UAC) | `pwsh -File register-strata-autoboot.ps1 -User -Apply` |
+
+`start-strata.ps1` is idempotent (health-check first) and launches
+`serve\server.py` — the HTTP host that spawns `strata.exe --serve` with the
+config's model args. A cold start takes ~35 s. `stop-strata.ps1` stops the engine
+and the python host, then verifies `/health` is down.
+
 ## Autostart (boot-time, silent)
 
 `start-strata.ps1` is manual. To start Strata unattended on every reboot, pick
