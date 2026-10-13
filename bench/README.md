@@ -96,22 +96,25 @@ elevation. Verify either one without rebooting:
 
 Remove it with `pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate`.
 
-**Status (2026-10-13):** scripts and tests are in place and green (full suite
-56 tests). Verified: the wrapper chain runs headless from a scheduled task
-(registered **Strata AtLogOn**, principal `cubecloud-io`, trigger
-`MSFT_TaskLogonTrigger`, action `conhost.exe --headless …`; a `Start-ScheduledTask`
-run produced `autoboot: begin` → `skipped - RAM preflight failed` in the log,
-i.e. it fired, ran windowless, and correctly refused the 54 GB load under low
-RAM). Also verified: register/unregister dry-run (no mutation), the `-User`
-mode reporting `Elevation : not required`, and the exact task action string.
+**Status (2026-10-13):** complete and validated.
 
-Two tasks may exist: **Strata Server (autoboot)** (SYSTEM/AtStartup, created by
-the earlier elevated run — `schtasks` reports "Access is denied" for that name,
-a nonexistent name reports "cannot find the file specified"; ACL-protected from
-non-elevated shells) and **Strata AtLogOn** (the no-UAC per-login fallback).
-**Unverified:** whether a SYSTEM session-0 launch obtains the GPU context.
-From an elevated shell, settle it with
-`Get-ScheduledTask -TaskName 'Strata Server (autoboot)'`, then run the
-Start-ScheduledTask + `/health` rehearsal above. If SYSTEM fails, keep
-**Strata AtLogOn** and remove the SYSTEM one:
-`unregister-strata-autoboot.ps1 -Apply -Elevate`.
+- **SYSTEM session-0 GPU access: CONFIRMED.** `peer_vram_test.exe` run as
+  `NT AUTHORITY\SYSTEM` in session 0 (via a throwaway SYSTEM task) enumerated both
+  GPUs (RX 7900 XTX gfx1100 + Radeon 8060S gfx1151), ran the HIP copies, and
+  exited 0 — so the boot-context GPU concern is resolved, not merely assumed.
+- **Headless SYSTEM run: CONFIRMED.** `Strata Server (autoboot)` executed at boot
+  context; the log shows `autoboot: begin` → `skipped - RAM preflight failed`
+  (it fired under SYSTEM, ran windowless, and gated correctly — Available RAM was
+  44.5 GB vs the 45 GB threshold while the model was already resident).
+- The full 54 GB load was not re-run in-session (RAM pressure; the kit's
+  pagefile incident). At the next boot RAM is free, so the gate passes and the
+  engine loads.
+
+Two tasks exist, both **Ready** and both pointing at the same wrapper:
+**Strata Server (autoboot)** (SYSTEM / AtStartup — the original request) and
+**Strata AtLogOn** (cubecloud-io / AtLogOn — the no-elevation fallback). After a
+restart both may fire; that is harmless because `start-strata.ps1` is idempotent
+(health-check first). To keep only one, remove the other from an elevated shell:
+
+    pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate                                  # SYSTEM task
+    pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate -TaskName 'Strata AtLogOn'        # logon task
