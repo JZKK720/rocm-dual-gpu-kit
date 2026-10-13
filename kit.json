@@ -46,6 +46,19 @@
   },
   "changelog": [
     {
+      "version": "1.5.0",
+      "date": "2026-10-13",
+      "additive": true,
+      "highlights": [
+        "Documentation corrected to measured reality: iGPU is a UMA device with no dedicated memory (measured aperture 64.00 GiB, not additive with dGPU VRAM; combined ceiling 87.63 GiB), Ollama version corrected to the measured 0.34.1. Front-page docs point at the bench findings record; historical records left untouched.",
+        "SKILL.md version parity with kit.json plus a new critical constraint: OLLAMA_VULKAN=true enumerates both GPUs regardless of HIP_VISIBLE_DEVICES (hide the dGPU with OLLAMA_VULKAN=false AND HIP_VISIBLE_DEVICES=0).",
+        "Benchmark harness defaults corrected: Strata endpoint port 8080 -> 8095 (bench-strata.ps1, quality-compare.ps1); -CtxList now takes one comma-separated string parsed through Parse-CtxList (powershell -File binds string[] as one string).",
+        "New entry points: preflight-ram.ps1 (45 GB OS-reported Available, Docker/wsl reclaim hint), cap-pagefile.ps1 (dry-run default; -Apply caps the pagefile after the 14.6->192 GB incident), start-strata.ps1 (idempotent, health-check first, warm-up retry, rejects --mtp-q4).",
+        "scan/ promoted to first-class bench/ section: git mv, entry_points updated, FINDINGS.md re-identified as part of the kit, cross-references updated. Adds bench/README.md with the verified Strata serving config (port 8095, safe MTP flags), negative results (--mtp-q4 crash 0xC0000409; STRATA_PF_FUSED=1 -12% prefill on gfx1100), Phase 4 Linux-only note, hipBLASLt fallbacks=0 check, and the 24/24 Copilot/BYOK smoke note.",
+        "Pester 5 + PSScriptAnalyzer test baseline in tests/ (40 tests): analyzer-clean gate over root scripts (caught and fixed a real parse error in rewire-igpu.ps1), doc-drift, harness-default, script-print, ops-script, kit.json and Strata-section suites. Hardware-free: no GPU or server required."
+      ]
+    },
+    {
       "version": "1.4.0",
       "date": "2026-10-08",
       "additive": true,
