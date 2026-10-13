@@ -48,7 +48,7 @@ $prepend  = "$VENV\.venv\Scripts;$coreBin\bin;$develLlvm\bin"
 # Machine scope (UAC)
 $msiPath = [Environment]::GetEnvironmentVariable('PATH', 'Machine')
 $msiCmd  = "[Environment]::SetEnvironmentVariable('HIP_PATH','$coreBin','Machine'); " + `
-           "[Environment]::SetEnvironmentVariable('PATH','$($VENV\.venv\Scripts);$coreBin\bin;' + `$msiPath,'Machine')"
+           "[Environment]::SetEnvironmentVariable('PATH','${VENV}\.venv\Scripts;$coreBin\bin;' + `$msiPath,'Machine')"
 Start-Process powershell -ArgumentList '-NoProfile','-Command',$msiCmd -Verb RunAs -Wait
 
 "  user + machine env rewired." | Write-Host
