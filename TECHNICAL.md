@@ -273,6 +273,20 @@ The kit can bring the **XDNA2 NPU** (Ryzen AI MAX+ 395 series, `PCI\VEN_1022&DEV
 
 **Do not reduce iGPU VRAM to add more system RAM.** The iGPU's 87 GB unified memory is the single biggest advantage of this box. CPU overflow is 10-50x slower than GPU. The NPU (XDNA) is not used by Ollama/llama.cpp.
 
+## Strata serving engine (optional, fastest path)
+
+The bench section documents the measured fastest serving path for the 125B-class
+model on this box: the **Strata engine** (v0.1.40.2, IQ2_XS pack) decodes at
+**78–93 t/s** vs Ollama q4_K_M at 10.27 t/s (**7.5x**), prefill ~35x, TTFT ~25x.
+
+- Verified config: port **8095**, safe flags `--mtp --mtp-window 8192 --lookup-chain 3 --vram-reserve-mib 1212`.
+- **Negative results:** `--mtp-q4` crashes the engine (0xC0000409); `STRATA_PF_FUSED=1` measures **−12% prefill** on gfx1100 despite docs claiming +12%.
+- Phase 4 (iGPU split via `--gpus`) is **Linux-only**; Windows serves one card per model.
+- hipBLASLt calibration tables for gfx1100: +32–82% prefill; verify `fallbacks=0` via `STRATA_HIPBLASLT_VERBOSE=1`.
+- Ops scripts: `preflight-ram.ps1` (45 GB Available), `cap-pagefile.ps1` (dry-run default), `start-strata.ps1` (idempotent + warm-up retry).
+
+Full details: [bench/README.md](bench/README.md).
+
 ## Files in this kit
 
 ```

@@ -71,6 +71,10 @@ The two are **not additive**. The iGPU is a UMA device with no dedicated memory,
 |---|---|
 | Splitting one model across both GPUs | The GPUs can't directly share memory (non-peers); forcing it would be 10-50x slower |
 
+## Faster serving: the Strata engine (optional)
+
+Besides Ollama, this box runs the **Strata engine**, which serves the same 125B-class model **7.5x faster** (decode 78–93 t/s vs 10.27 t/s on the measured ladder). Verified configuration, negative results (what crashes the engine and what slows it down), and the operational scripts (`start-strata.ps1`, `preflight-ram.ps1`, `cap-pagefile.ps1`) are documented in [bench/README.md](bench/README.md).
+
 ## Verified on
 
 | Component | Detail |
