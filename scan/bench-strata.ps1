@@ -13,7 +13,8 @@
 #   5. Fresh prompts share zero tokens across runs (seeded word-shuffle).
 #
 # Differences vs Ollama:
-#   - Endpoint: OpenAI-compatible /v1/chat/completions on port 8080.
+#   - Endpoint: OpenAI-compatible /v1/chat/completions on port 8095 (8080 is
+#     owned by WSL/Docker on the reference box).
 #   - No server restarts needed for KV A/B: Strata's KV type is fixed at
 #     setup time (8-bit here), so the A/B dimension is CONTEXT instead.
 #   - Strata answers one request at a time; no parallelism in the harness.
@@ -22,26 +23,35 @@
 # Modes:
 #   .\bench-strata.ps1
 #       -> single-arm baseline matrix (cold probe + 3 SSE runs @ 8K ctx)
-#   .\bench-strata.ps1 -AB Ctx -CtxList 4096,8192,16384
-#       -> interleaved context ladder
+#   .\bench-strata.ps1 -AB Ctx -CtxList "4096,8192,16384"
+#       -> interleaved context ladder. -CtxList takes ONE comma-separated
+#          string (this is the -File-safe form: powershell -File binds a
+#          string[] parameter as a single string otherwise).
 #
 # Results land in scan\results\bench-strata-<timestamp>\ as JSON + matrix.md.
 # =============================================================================
 
 param(
-    [string]$Base = 'http://127.0.0.1:8080',
+    [string]$Base = 'http://127.0.0.1:8095',
     [string]$ModelName = 'strata',          # Strata ignores the model name
     [int]$Ctx = 8192,
     [int]$Predict = 192,
     [ValidateSet('none', 'Ctx')]
     [string]$AB = 'none',
-    [string[]]$CtxList = @('4096', '8192', '16384'),
+    [string]$CtxList = '4096,8192,16384',
     [int]$Pairs = 3,
     [int]$ProbeTokens = 0,   # 0 = auto: min(1536, ctx-256)
     [string]$OutDir = ''
 )
 
 $ErrorActionPreference = 'Continue'
+
+# Parse-CtxList: accept "4096,8192,16384" -> @('4096','8192','16384').
+# Exists because powershell -File binds [string[]] parameters as one string.
+function Parse-CtxList {
+    param([Parameter(Mandatory)] [string]$Csv)
+    return @($Csv -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
 
 if (-not $OutDir) {
     $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -308,7 +318,7 @@ switch ($AB) {
         # Interleave: ctx1,ctx2,ctx3,ctx1,ctx2,ctx3,... (never sequential blocks).
         $seq = @()
         for ($p = 1; $p -le $Pairs; $p++) {
-            foreach ($c in $CtxList) { $seq += @{ ctx = [int]$c; pair = $p } }
+            foreach ($c in (Parse-CtxList $CtxList)) { $seq += @{ ctx = [int]$c; pair = $p } }
         }
         $seedBase = 200
         foreach ($step in $seq) {

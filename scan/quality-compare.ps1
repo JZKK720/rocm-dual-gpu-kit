@@ -3,7 +3,7 @@
 # settings (temperature 0), identical prompt set for both endpoints.
 # Output: quality-compare-<ts>\answers.md + answers.json
 param(
-    [string]$StrataBase = 'http://127.0.0.1:8080',
+    [string]$StrataBase = 'http://127.0.0.1:8095',
     [string]$OllamaBase = 'http://127.0.0.1:11434',
     [string]$OllamaModel = 'qwen3.8-flash-next:125b-a6b-q4_K_M',
     [string]$StrataModel = 'strata',
