@@ -98,3 +98,13 @@ Describe 'kit.json autoboot entry points' {
         }
     }
 }
+
+Describe 'bench/README.md autostart section' {
+    It 'documents the autoboot task, silence mechanism, and SYSTEM fallback' {
+        $text = Get-Content (Join-Path $RepoRoot 'bench\README.md') -Raw
+        $text | Should -Match 'Strata Server \(autoboot\)'
+        $text | Should -Match 'AtStartup|At startup'
+        $text | Should -Match 'conhost|--headless'
+        $text | Should -Match 'AtLogOn|At logon'
+    }
+}

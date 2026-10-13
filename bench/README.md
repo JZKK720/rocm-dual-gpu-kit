@@ -68,3 +68,33 @@ harnesses here already do).
 | `STRATA-RESEARCH.md` | Three-tier memory design, IQ2_XS recommendation, hipBLASLt details |
 | `RE-EVALUATION.md` | The re-evaluation that drove kit v1.5.0 |
 | `results/` | Benchmark output (gitignored) |
+
+## Autostart (boot-time, silent)
+
+`start-strata.ps1` is manual. To start Strata unattended on every reboot:
+
+    pwsh -File register-strata-autoboot.ps1 -Apply -Elevate
+
+That registers the task **Strata Server (autoboot)**:
+
+- Trigger: **At startup** (runs before any logon — a logon task would not fire on
+  a box with autologon off, which is the case here).
+- Principal: **SYSTEM**, RunLevel Highest.
+- Action: `conhost.exe --headless pwsh.exe -NoProfile -File start-strata-autoboot.ps1`
+  — headless, so no console window can appear.
+
+The wrapper runs `preflight-ram.ps1` (abort if under 45 GB Available), then
+`start-strata.ps1` (idempotent: health-check, start, warm-up), and logs the
+verdict to `C:\Strata\repo\strata-autoboot.log` (exit 0 served+warm, 1 low RAM,
+2 load failed).
+
+**Caveat / fallback:** SYSTEM runs in session 0. If the engine cannot obtain the
+GPU context there, switch the trigger to an **At logon** task and enable autologon
+(`start-strata-autoboot.ps1` itself is unchanged; only the trigger differs).
+Verify a boot-start without rebooting:
+
+    Stop-ScheduledTask -TaskName 'Strata Server (autoboot)'
+    Start-ScheduledTask -TaskName 'Strata Server (autoboot)'
+    Invoke-RestMethod http://127.0.0.1:8095/health   # loaded:true
+
+Remove it with `pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate`.
