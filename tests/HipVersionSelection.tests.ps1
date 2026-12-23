@@ -28,8 +28,8 @@ BeforeAll {
 
 Describe 'Resolve-HipSdkRoot' {
     It 'selects the highest installed HIP version' {
-        $installRoot = Join-Path $TestDrive 'ROCm'
-        foreach ($v in @('7.1', '7.2', '10.0')) {
+        $installRoot = Join-Path $TestDrive 'rank'
+        foreach ($v in @('7.1', '7.2', '10.0', '1.2.3.4.5')) {
             New-Item (Join-Path $installRoot "$v\bin") -ItemType Directory -Force |
                 Out-Null
             Set-Content (Join-Path $installRoot "$v\bin\hipconfig.exe") ''
@@ -39,18 +39,32 @@ Describe 'Resolve-HipSdkRoot' {
     }
 
     It 'accepts an explicit valid rollback root' {
-        $installRoot = Join-Path $TestDrive 'ROCm'
+        $installRoot = Join-Path $TestDrive 'override'
         $fallback = Join-Path $installRoot '7.1'
-        New-Item (Join-Path $fallback 'bin') -ItemType Directory -Force | Out-Null
-        Set-Content (Join-Path $fallback 'bin\hipconfig.exe') ''
+        foreach ($v in @('7.1', '7.2')) {
+            New-Item (Join-Path $installRoot "$v\bin") -ItemType Directory -Force |
+                Out-Null
+            Set-Content (Join-Path $installRoot "$v\bin\hipconfig.exe") ''
+        }
         Invoke-Resolver -PreferredRoot $fallback -InstallRoot $installRoot |
             Should -Be $fallback
     }
 
     It 'rejects an invalid preferred root instead of silently using PATH' {
-        $installRoot = Join-Path $TestDrive 'ROCm'
-        New-Item $installRoot -ItemType Directory -Force | Out-Null
+        $installRoot = Join-Path $TestDrive 'invalid-override'
+        New-Item (Join-Path $installRoot '7.2\bin') -ItemType Directory -Force |
+            Out-Null
+        Set-Content (Join-Path $installRoot '7.2\bin\hipconfig.exe') ''
         { Invoke-Resolver -PreferredRoot (Join-Path $installRoot 'missing') `
-            -InstallRoot $installRoot } | Should -Throw
+            -InstallRoot $installRoot } |
+            Should -Throw '*HIP SDK override is invalid*'
+    }
+
+    It 'requires hipconfig.exe to be a file' {
+        $installRoot = Join-Path $TestDrive 'directory-executable'
+        New-Item (Join-Path $installRoot '7.2\bin\hipconfig.exe') `
+            -ItemType Directory -Force | Out-Null
+        { Invoke-Resolver -InstallRoot $installRoot } |
+            Should -Throw '*HIP SDK not found*'
     }
 }

@@ -41,29 +41,35 @@ function Resolve-HipSdkRoot {
     )
 
     if ($PreferredRoot) {
-        $resolved = [IO.Path]::GetFullPath($PreferredRoot.TrimEnd('\'))
-        if (-not (Test-Path (Join-Path $resolved $Executable))) {
+        $resolved = [IO.Path]::GetFullPath($PreferredRoot)
+        if (-not (Test-Path (Join-Path $resolved $Executable) -PathType Leaf)) {
             throw "HIP SDK override is invalid: $resolved"
         }
         return $resolved
     }
 
+    $resolvedInstallRoot = [IO.Path]::GetFullPath($InstallRoot)
     $roots = @()
-    if (Test-Path $InstallRoot) {
-        $roots = Get-ChildItem $InstallRoot -Directory -ErrorAction SilentlyContinue |
+    if (Test-Path $resolvedInstallRoot) {
+        $roots = Get-ChildItem $resolvedInstallRoot -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match '^\d+(\.\d+)*$' } |
             ForEach-Object {
+                try {
+                    $version = [version]$_.Name
+                } catch {
+                    return
+                }
                 [pscustomobject]@{
                     Path = $_.FullName
-                    Version = [version]$_.Name
+                    Version = $version
                 }
             } |
             Sort-Object Version -Descending |
             Select-Object -ExpandProperty Path
     }
 
-    foreach ($root in @($roots) + @($InstallRoot)) {
-        if ($root -and (Test-Path (Join-Path $root $Executable))) {
+    foreach ($root in @($roots) + @($resolvedInstallRoot)) {
+        if ($root -and (Test-Path (Join-Path $root $Executable) -PathType Leaf)) {
             return $root
         }
     }
