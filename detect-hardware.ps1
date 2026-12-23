@@ -18,6 +18,49 @@
 # Detect iGPU / dGPU on this box, their gcnArchName, HIP SDK presence, MSVC, Python.
 # Drives the rest of the kit by writing $env:DETECT_* and printing a summary.
 
+function Resolve-HipSdkRoot {
+    param(
+        [string]$PreferredRoot,
+        [string]$InstallRoot = 'C:\Program Files\AMD\ROCm',
+        [string]$Executable = 'bin\hipconfig.exe'
+    )
+
+    if ($PreferredRoot) {
+        $resolved = [IO.Path]::GetFullPath($PreferredRoot)
+        if (-not (Test-Path (Join-Path $resolved $Executable) -PathType Leaf)) {
+            throw "HIP SDK override is invalid: $resolved"
+        }
+        return $resolved
+    }
+
+    $resolvedInstallRoot = [IO.Path]::GetFullPath($InstallRoot)
+    $roots = @()
+    if (Test-Path $resolvedInstallRoot) {
+        $roots = Get-ChildItem $resolvedInstallRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+(\.\d+)*$' } |
+            ForEach-Object {
+                try {
+                    $version = [version]$_.Name
+                } catch {
+                    return
+                }
+                [pscustomobject]@{
+                    Path = $_.FullName
+                    Version = $version
+                }
+            } |
+            Sort-Object Version -Descending |
+            Select-Object -ExpandProperty Path
+    }
+
+    foreach ($root in @($roots) + @($resolvedInstallRoot)) {
+        if ($root -and (Test-Path (Join-Path $root $Executable) -PathType Leaf)) {
+            return $root
+        }
+    }
+    throw "HIP SDK not found. Install HIP SDK 7.2.0 or pass -HipSdkRoot."
+}
+
 $ErrorActionPreference = 'Continue'
 "=== Hardware / software detection ===" | Write-Host
 "  time: $(Get-Date -Format 'HH:mm:ss')" | Write-Host
@@ -40,22 +83,25 @@ if ($null -eq $py) {
 "" | Write-Host
 "--- HIP SDK ---" | Write-Host
 $hipSdk = $null
-$candidates = @(
-    'C:\Program Files\AMD\ROCm\7.1',
-    'C:\Program Files\AMD\ROCm\7.0',
-    'C:\Program Files\AMD\ROCm\6.4',
-    'C:\Program Files\AMD\ROCm'
-)
-foreach ($c in $candidates) {
-    if ((Test-Path $c) -and (Test-Path (Join-Path $c 'bin\hipconfig.exe'))) {
-        $hipSdk = $c; break
-    }
+try {
+    $hipSdk = Resolve-HipSdkRoot
+} catch {
+    "  [!] $($_.Exception.Message)" | Write-Host -ForegroundColor Yellow
 }
 if ($null -eq $hipSdk) {
     "  [!] No HIP SDK installed at standard paths." | Write-Host -ForegroundColor Yellow
 } else {
     $hipConfig = Join-Path $hipSdk 'bin\hipconfig.exe'
-    $hipVer = (hipconfig --version 2>&1 | Out-String).Trim()
+    $previousHipPath = $env:HIP_PATH
+    $previousRocmPath = $env:ROCM_PATH
+    try {
+        $env:HIP_PATH = $hipSdk
+        $env:ROCM_PATH = $hipSdk
+        $hipVer = (& $hipConfig --version 2>&1 | Out-String).Trim()
+    } finally {
+        $env:HIP_PATH = $previousHipPath
+        $env:ROCM_PATH = $previousRocmPath
+    }
     "  path:    $hipSdk" | Write-Host
     "  version: $hipVer" | Write-Host
     $env:HIP_SDK_PATH = $hipSdk
@@ -71,14 +117,11 @@ if ($drv) {
     "  [!] No AMD display devices found via PnP." | Write-Host -ForegroundColor Yellow
 }
 
-# 4. hipInfo enumeration (using HIP SDK if available, else any hipInfo on PATH)
+# 4. hipInfo enumeration using the selected HIP SDK
 "" | Write-Host
 "--- hipInfo device enumeration ---" | Write-Host
 $hipInfo = $null
 if ($hipSdk) { $hipInfo = Join-Path $hipSdk 'bin\hipInfo.exe' }
-if (-not (Test-Path $hipInfo)) {
-    $hipInfo = (Get-Command hipInfo -ErrorAction SilentlyContinue).Source
-}
 if ($hipInfo -and (Test-Path $hipInfo)) {
     $out = & $hipInfo 2>&1 | Out-String
     $devices = [regex]::Matches($out, '(?ms)device#\s+(\d+).*?Name:\s+([^\r\n]+).*?pciBusID:\s+(\d+).*?totalGlobalMem:\s+([^\r\n]+).*?gcnArchName:\s+(\S+).*?non-peers:\s+([^\r\n]+)')

@@ -32,6 +32,49 @@
 # reads. Remediation is the user's call. The output is a single screenshot-
 # friendly verdict table.
 
+function Resolve-HipSdkRoot {
+    param(
+        [string]$PreferredRoot,
+        [string]$InstallRoot = 'C:\Program Files\AMD\ROCm',
+        [string]$Executable = 'bin\hipconfig.exe'
+    )
+
+    if ($PreferredRoot) {
+        $resolved = [IO.Path]::GetFullPath($PreferredRoot)
+        if (-not (Test-Path (Join-Path $resolved $Executable) -PathType Leaf)) {
+            throw "HIP SDK override is invalid: $resolved"
+        }
+        return $resolved
+    }
+
+    $resolvedInstallRoot = [IO.Path]::GetFullPath($InstallRoot)
+    $roots = @()
+    if (Test-Path $resolvedInstallRoot) {
+        $roots = Get-ChildItem $resolvedInstallRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+(\.\d+)*$' } |
+            ForEach-Object {
+                try {
+                    $version = [version]$_.Name
+                } catch {
+                    return
+                }
+                [pscustomobject]@{
+                    Path = $_.FullName
+                    Version = $version
+                }
+            } |
+            Sort-Object Version -Descending |
+            Select-Object -ExpandProperty Path
+    }
+
+    foreach ($root in @($roots) + @($resolvedInstallRoot)) {
+        if ($root -and (Test-Path (Join-Path $root $Executable) -PathType Leaf)) {
+            return $root
+        }
+    }
+    throw "HIP SDK not found. Install HIP SDK 7.2.0 or pass -HipSdkRoot."
+}
+
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
 
@@ -325,19 +368,12 @@ if ($venvShadow) {
 # Find hipInfo
 $hipInfo = $null
 $hipSdk  = $null
-foreach ($c in @('C:\Program Files\AMD\ROCm\7.1','C:\Program Files\AMD\ROCm\7.0','C:\Program Files\AMD\ROCm\6.4','C:\Program Files\AMD\ROCm')) {
-    if ((Test-Path $c) -and (Test-Path (Join-Path $c 'bin\hipInfo.exe'))) { $hipSdk = $c; break }
+try {
+    $hipSdk = Resolve-HipSdkRoot -Executable 'bin\hipInfo.exe'
+    $hipInfo = Join-Path $hipSdk 'bin\hipInfo.exe'
+} catch {
+    $hipEvidence = $_.Exception.Message
 }
-if ($hipSdk) { $hipInfo = Join-Path $hipSdk 'bin\hipInfo.exe' }
-# Fall back to the venv that rewire-igpu.ps1 stashes in the user PATH.
-if (-not $hipInfo) {
-    $hipOnPath = (Get-Command hipInfo -ErrorAction SilentlyContinue).Source
-    if ($hipOnPath -and (Test-Path $hipOnPath)) {
-        $hipSdk  = Split-Path -Parent (Split-Path -Parent $hipOnPath)
-        $hipInfo = $hipOnPath
-    }
-}
-if ($hipInfo -and -not (Test-Path $hipInfo)) { $hipInfo = $null }
 
 if ($hipInfo -and (Test-Path $hipInfo)) {
     "  hipInfo: $hipInfo"

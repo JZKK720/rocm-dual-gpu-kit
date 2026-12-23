@@ -21,6 +21,10 @@
 # Auto-detects MSVC BuildTools and Windows SDK from standard paths.
 # Adjust the $MSVC / $SDK overrides if your install lives elsewhere.
 
+param(
+    [string]$HipSdkRoot
+)
+
 $ErrorActionPreference = 'Stop'
 
 # --- Inputs (edit these) ---
@@ -29,7 +33,7 @@ $DST  = 'C:\rocm-sdk-dgpu\vector_add.exe'    # output .exe
 $ARCH = 'gfx1100'                            # dGPU's gcnArchName (see detect-hardware.ps1)
 
 # --- Activate HIP SDK ---
-. "$PSScriptRoot\activate-dgpu.ps1"
+. "$PSScriptRoot\activate-dgpu.ps1" -HipSdkRoot $HipSdkRoot
 
 # --- Auto-detect MSVC + Windows SDK ---
 $msvcRoot = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'
@@ -58,10 +62,9 @@ $env:PATH = "$MSVC_BIN;$env:PATH"
 "  SDK  : $SDK_INC"  | Write-Host
 
 # Invoke clang.exe directly (NOT hipcc.bat - mishandles paths with spaces)
-$clang = 'C:\Program Files\AMD\ROCm\7.1\bin\clang.exe'
+$clang = Join-Path $env:HIP_PATH 'bin\clang.exe'
 if (-not (Test-Path $clang)) {
-    # try the discovered HIP SDK path
-    $clang = Join-Path $env:HIP_PATH 'bin\clang.exe'
+    throw "Activated HIP SDK has no clang.exe at $clang"
 }
 & $clang -O2 --driver-mode=g++ `
     -fuse-ld=lld `

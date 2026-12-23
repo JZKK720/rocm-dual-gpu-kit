@@ -68,3 +68,25 @@ Describe 'Resolve-HipSdkRoot' {
             Should -Throw '*HIP SDK not found*'
     }
 }
+
+Describe 'HIP SDK wiring' {
+    It 'runtime scripts contain no first-choice HIP 7.1 path' {
+        foreach ($name in @(
+            'detect-hardware.ps1',
+            'diagnose-connection.ps1',
+            'activate-dgpu.ps1'
+        )) {
+            $text = Get-Content (Join-Path $RepoRoot $name) -Raw
+            $text | Should -Match 'Resolve-HipSdkRoot'
+            $legacyFirstChoice = 'foreach ($c in @(''C:\Program Files\AMD\ROCm\7.1'''
+            $text | Should -Not -Match ([regex]::Escape($legacyFirstChoice))
+        }
+    }
+
+    It 'dGPU compilation uses the activated HIP_PATH compiler' {
+        $text = Get-Content (Join-Path $RepoRoot 'dgpu-build-template.ps1') -Raw
+        $expected = 'Join-Path $env:HIP_PATH ''bin\clang.exe'''
+        $text | Should -Match ([regex]::Escape($expected))
+        $text | Should -Not -Match 'C:\\Program Files\\AMD\\ROCm\\7\.1\\bin\\clang\.exe'
+    }
+}
