@@ -92,10 +92,25 @@ Describe 'HIP SDK wiring' {
 }
 
 Describe 'Current release metadata' {
-    It 'pins TheRock 7.13 as a parameterized install default' {
+    It 'pins every TheRock package to the parameterized 7.13 install default' {
         $text = Get-Content (Join-Path $RepoRoot 'install-igpu-venv.ps1') -Raw
         $text | Should -Match '\[string\]\$TheRockVersion\s*=\s*''7\.13\.0'''
         $text | Should -Match '\$ver\s*=\s*\$TheRockVersion'
+
+        $download = [regex]::Match(
+            $text,
+            '(?ms)^[ \t]*& [^\r\n]+ -m pip download\b.*?2>&1 \| Out-Null\r?$'
+        )
+        $download.Success | Should -BeTrue
+        $downloadCommand = (($download.Value -replace '\s*`\r?\n\s*', ' ') -replace '\s+', ' ').Trim()
+        $downloadCommand | Should -BeExactly '& "$VENV\.venv\Scripts\python.exe" -m pip download --no-deps --no-build-isolation --index-url "$baseUrl" --dest $cache rocm_bootstrap==0.1.0 rocm-sdk-core==$ver rocm-sdk-devel==$ver "$lib==$ver" rocm==$ver 2>&1 | Out-Null'
+
+        $metaInstall = [regex]::Match(
+            $text,
+            '(?m)^[ \t]*& [^\r\n]+ -m pip install --no-index --find-links \$cache --no-build-isolation --no-cache-dir rocm[^\r\n]*\r?$'
+        )
+        $metaInstall.Success | Should -BeTrue
+        $metaInstall.Value.Trim() | Should -BeExactly '& "$VENV\.venv\Scripts\python.exe" -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm==$ver 2>&1 | Out-Null'
     }
 
     It 'advertises HIP 7.2 and TheRock 7.13 in kit metadata' {

@@ -82,7 +82,11 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
 Get-ChildItem $cache -Filter '*_index.html' -ErrorAction SilentlyContinue | Remove-Item -Force
 & "$VENV\.venv\Scripts\python.exe" -m pip download --no-deps --no-build-isolation `
     --index-url "$baseUrl" --dest $cache `
-    rocm_bootstrap rocm-sdk-core rocm-sdk-devel $lib rocm 2>&1 | Out-Null
+    rocm_bootstrap==0.1.0 `
+    rocm-sdk-core==$ver `
+    rocm-sdk-devel==$ver `
+    "$lib==$ver" `
+    rocm==$ver 2>&1 | Out-Null
 
 # 3. Install wheels then meta
 "  [3/4] install from local cache (no network) ..." | Write-Host
@@ -91,7 +95,7 @@ Get-ChildItem $cache -Filter '*_index.html' -ErrorAction SilentlyContinue | Remo
     rocm-sdk-core==$ver `
     rocm-sdk-devel==$ver `
     "$lib==$ver" 2>&1 | Out-Null
-& "$VENV\.venv\Scripts\python.exe" -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm 2>&1 | Out-Null
+& "$VENV\.venv\Scripts\python.exe" -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm==$ver 2>&1 | Out-Null
 
 # 4. Smoke test
 "  [4/4] smoke test ..." | Write-Host
