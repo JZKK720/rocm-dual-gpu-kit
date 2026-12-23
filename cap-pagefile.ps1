@@ -1,7 +1,7 @@
 # cap-pagefile.ps1
-# Cap the Windows pagefile to a fixed ceiling (default 64 GB) on systems with
-# 128 GB physical RAM, where Windows can otherwise auto-grow the pagefile to
-# ~192 GB on C: and eat the NVMe.
+# Cap the Windows pagefile to a fixed ceiling (default 64 GB) on large-memory
+# systems, where Windows can otherwise auto-grow the pagefile to ~192 GB on C:
+# and eat the NVMe.
 #
 # SAFETY: dry-run by default. Nothing changes unless -Apply is passed.
 # The -Apply path disables automatic pagefile management, then sets an
@@ -55,14 +55,21 @@ if ($cs.AutomaticManagedPagefile) {
     "  Disabled automatic pagefile management." | Write-Host
 }
 
-$existing = $settings | Where-Object { $_.Name -like 'C:*' }
-if ($existing) {
-    $existing | Set-CimInstance -Property @{ InitialSize = $sizeMB; MaximumSize = $sizeMB }
-    "  Updated C: pagefile to initial=max=$sizeMB MB." | Write-Host
-} else {
-    New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = 'C:\pagefile.sys'; InitialSize = $sizeMB; MaximumSize = $sizeMB } | Out-Null
-    "  Created C: pagefile setting initial=max=$sizeMB MB." | Write-Host
+$memoryManagementPath = 'SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
+$memoryManagement = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($memoryManagementPath, $true)
+if (-not $memoryManagement) {
+    throw "Could not open HKLM:\$memoryManagementPath for writing."
 }
+try {
+    $memoryManagement.SetValue(
+        'PagingFiles',
+        [string[]]@("C:\pagefile.sys $sizeMB $sizeMB"),
+        [Microsoft.Win32.RegistryValueKind]::MultiString
+    )
+} finally {
+    $memoryManagement.Dispose()
+}
+"  Set C: pagefile to initial=max=$sizeMB MB." | Write-Host
 
 "" | Write-Host
 "  Applied. REBOOT REQUIRED for the new pagefile size to take effect." | Write-Host -ForegroundColor Yellow

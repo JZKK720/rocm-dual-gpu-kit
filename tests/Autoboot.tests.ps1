@@ -14,11 +14,12 @@ Describe 'strata-autoboot-common.ps1' {
         Test-Path $p | Should -BeTrue
     }
 
-    It 'prefers conhost --headless when conhost exists' {
+    It 'uses a hidden PowerShell action that preserves child exit codes' {
         $a = Get-StrataAutobootAction -ScriptPath 'C:\x\start-strata-autoboot.ps1' -ConhostPath $env:WINDIR
-        $a.Execute  | Should -Be 'conhost.exe'
-        $a.Arguments | Should -Match '--headless'
-        $a.Headless | Should -BeTrue
+        $a.Execute | Should -Match 'pwsh|powershell'
+        $a.Arguments | Should -Match '-WindowStyle Hidden'
+        $a.Arguments | Should -Not -Match 'conhost|--headless'
+        $a.Headless | Should -BeFalse
     }
 
     It 'falls back to -WindowStyle Hidden when conhost is absent' {
@@ -58,6 +59,28 @@ Describe 'start-strata-autoboot.ps1' {
         $LASTEXITCODE | Should -Be 2
         (Get-Content $tmp -Raw) | Should -Match 'FAILED'
         Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'skips a duplicate wrapper while another boot instance holds the lock' {
+        $id = [guid]::NewGuid()
+        $lockPath = Join-Path $env:TEMP ("autoboot-wrap-{0}.lock" -f $id)
+        $logPath = Join-Path $env:TEMP ("autoboot-wrap-{0}.log" -f $id)
+        $held = [System.IO.FileStream]::new(
+            $lockPath,
+            [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::ReadWrite,
+            [System.IO.FileShare]::None
+        )
+        try {
+            $out = pwsh -NoProfile -File (Join-Path $RepoRoot 'start-strata-autoboot.ps1') `
+                -SkipPreflight -KitRoot (Join-Path $env:TEMP 'nonexistent-kit') `
+                -LogPath $logPath -LockPath $lockPath 2>&1
+            $LASTEXITCODE | Should -Be 2
+            (Get-Content $logPath -Raw) | Should -Match 'already running'
+        } finally {
+            $held.Dispose()
+            Remove-Item $lockPath, $logPath -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -110,11 +133,13 @@ Describe 'kit.json autoboot entry points' {
 }
 
 Describe 'bench/README.md autostart section' {
-    It 'documents the autoboot task, silence mechanism, and SYSTEM fallback' {
+    It 'documents one hidden task and the duplicate-start hazard' {
         $text = Get-Content (Join-Path $RepoRoot 'bench\README.md') -Raw
         $text | Should -Match 'Strata Server \(autoboot\)'
         $text | Should -Match 'AtStartup|At startup'
-        $text | Should -Match 'conhost|--headless'
+        $text | Should -Match 'WindowStyle Hidden'
         $text | Should -Match 'AtLogOn|At logon'
+        $text | Should -Match 'exactly one active task'
+        $text | Should -Not -Match 'both may fire; that is harmless'
     }
 }

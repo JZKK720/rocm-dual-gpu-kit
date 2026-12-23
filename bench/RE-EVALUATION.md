@@ -68,7 +68,7 @@ These live only in `C:\Strata\repo` / memory and are the kit's most valuable
 operational output. Promote as kit entry points (v1.5.0):
 
 1. **RAM preflight** (`preflight-strata-smoke.ps1`): engine commits ~54 GB;
-   require ~45 GB *Available* (not Free); stop Docker Desktop + `wsl --shutdown`
+   require 50 GB *Available* (not Free); stop Docker Desktop + `wsl --shutdown`
    before load.
 2. **Pagefile guard** (FINDINGS §9 recommends a cap but no script exists):
    one load grew pagefile 14.6 GB -> 192 GB permanently. A `cap-pagefile.ps1`
@@ -122,3 +122,33 @@ and `validate.ps1` (mocked rocm-sdk/hipInfo), plus a CI lint (` PSScriptAnalyzer
 4. `scan/` promoted to `bench/` (or de-listed from kit.json).
 5. Strata serving section + negative results table (PF_FUSED, --mtp-q4).
 6. Pester + PSScriptAnalyzer baseline.
+
+## 10. 2026-12-23 system-safety re-evaluation
+
+Autoboot was rolled back. A real restart on 2026-12-23 showed two scheduled
+tasks (`Strata Server (autoboot)` at startup and `Strata AtLogOn` at logon)
+entering the same wrapper within seconds. Both passed the preflight and their
+logs contain overlapping engine starts. Windows recorded an unexpected restart
+(`Kernel-Power/41`) during the incident. A later boot showed Strata could no
+longer obtain a ROCm device, while Wi-Fi and Bluetooth recovered normally.
+
+The original idempotency claim had a check-then-start race: each wrapper could
+observe `/health` down before the first server became reachable. The
+`conhost.exe --headless` task action also returned 0 when its PowerShell child
+returned 7, masking wrapper failures in Task Scheduler. The hardened wrapper
+now runs PowerShell directly and holds an exclusive file lock from preflight
+through warm-up. Keep exactly one autoboot task enabled; the safe default for
+this host remains manual start.
+
+WSL2 was not removed. Both Ubuntu `ext4.vhdx` files and their registry
+registrations remained intact. The failure was at the Windows service/package
+layer: `WSLService` was disabled and referenced
+`C:\Program Files\WSL\wslservice.exe`, which was absent after a Store package
+upgrade and restart. Recovery must therefore repair/reinstall the WSL platform
+without unregistering or deleting either distribution.
+
+The iGPU TheRock venv had drifted to CPU-only PyTorch and no longer contained
+the `rocm_sdk` module. The pinned 7.13.0 wheel sequence was added to the
+existing venv without deleting it. `python -m rocm_sdk version` reports
+7.13.0, `targets` reports `gfx1151`, the 26/26 ROCm tests pass, and the full
+kit validator also passes its RX 7900 XTX HIP compile/run smoke test.

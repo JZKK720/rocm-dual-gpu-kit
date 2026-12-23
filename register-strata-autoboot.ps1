@@ -8,7 +8,8 @@
 #                      Runs in the interactive desktop session (best chance of a
 #                      working GPU context) and needs NO elevation.
 #
-# Action is the headless wrapper (start-strata-autoboot.ps1) in both modes.
+# The wrapper runs in a hidden PowerShell process so Task Scheduler receives
+# the wrapper's real exit code.
 # Dry-run by default; pass -Apply to commit (mirrors cap-pagefile.ps1).
 # -Apply in SYSTEM mode needs elevation; pass -Elevate to relaunch elevated.
 

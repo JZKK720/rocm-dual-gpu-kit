@@ -77,19 +77,21 @@ Describe 'cap-pagefile.ps1' {
     }
 
     It 'pagefile setting untouched after dry-run' {
-        # Meaningful only once the script exists; skipped on first RED run.
-        # cap-pagefile.ps1 dry-run must never touch Win32_PageFileSetting.
         Test-Path $pagefilePath | Should -BeTrue
-        $settings = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue)
-        foreach ($s in $settings) {
-            $s | ForEach-Object { $_.InitialSize = $_.InitialSize } | Out-Null
-        }
-        # The script was executed in a prior It (dry-run). If it had mutated anything,
-        # Get-CimInstance would reflect a modified InitialSize different from the
-        # automatic default. Assert the setting either doesn't exist or is unchanged
-        # from the OS default (no explicit cap applied).
-        $capped = $settings | Where-Object { $_.Name -and $_.InitialSize -eq 65536 }   # 64 GB in MB
-        $capped | Should -BeNullOrEmpty -Because 'a dry run must not cap the pagefile'
+        $before = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue) |
+            Select-Object Name,InitialSize,MaximumSize | ConvertTo-Json -Compress
+        $out = pwsh -NoProfile -File $pagefilePath -MaxGB 64 2>&1
+        $LASTEXITCODE | Should -Be 0
+        $after = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue) |
+            Select-Object Name,InitialSize,MaximumSize | ConvertTo-Json -Compress
+        $after | Should -Be $before -Because 'a dry run must preserve an existing explicit pagefile cap'
+    }
+
+    It 'updates the authoritative PagingFiles registry value after disabling auto management' {
+        $text = Get-Content $pagefilePath -Raw
+        $text | Should -Match 'AutomaticManagedPagefile = \$false'
+        $text | Should -Match 'PagingFiles'
+        $text | Should -Match 'CurrentControlSet\\Control\\Session Manager\\Memory Management'
     }
 }
 

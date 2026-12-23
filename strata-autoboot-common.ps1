@@ -1,8 +1,7 @@
 # strata-autoboot-common.ps1
 # Shared helpers for the Strata autoboot entry points. Dot-source only; no main body.
-#   Get-StrataAutobootAction  - builds the scheduled-task Execute/Arguments pair,
-#                               preferring a truly headless console (conhost --headless,
-#                               Windows 11 22H2+) and falling back to -WindowStyle Hidden.
+#   Get-StrataAutobootAction  - builds a hidden scheduled-task Execute/Arguments
+#                               pair while preserving the PowerShell exit code.
 #   Get-StrataPwshPath        - full path to pwsh.exe (falls back to powershell.exe).
 #   Write-StrataAutobootLog   - append a timestamped line; tolerates an unwritable path.
 
@@ -21,17 +20,9 @@ function Get-StrataAutobootAction {
         [string]$Pwsh = 'pwsh.exe',
         [string]$ConhostPath = (Join-Path $env:WINDIR 'System32\conhost.exe')
     )
-    $fileArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$ScriptPath`""
-    if (Test-Path $ConhostPath) {
-        return [pscustomobject]@{
-            Execute   = 'conhost.exe'
-            Arguments = "--headless $Pwsh $fileArgs"
-            Headless  = $true
-        }
-    }
     return [pscustomobject]@{
         Execute   = $Pwsh
-        Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`""
+        Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ScriptPath`""
         Headless  = $false
     }
 }

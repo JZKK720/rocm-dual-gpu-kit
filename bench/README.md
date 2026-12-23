@@ -22,7 +22,7 @@ RX 7900 XTX gfx1100, Strata 0.1.40.2, IQ2_XS pack):
 | KV cache | 8-bit, fixed at setup |
 | Endpoint | OpenAI-compatible `/v1/chat/completions`; `reasoning_effort=none` for speed-only runs |
 | Launcher | `start-strata.ps1` (idempotent: health-check → start only if down → 1 retried warm-up) |
-| RAM preflight | `preflight-ram.ps1` — require **45 GB OS-reported Available** before load (engine commits ~54 GB; Docker Desktop / `wsl --shutdown` are the big reclaim) |
+| RAM preflight | `preflight-ram.ps1` — require **50 GB OS-reported Available** before load (engine commits ~54 GB; Docker Desktop / `wsl --shutdown` are the big reclaim) |
 | Pagefile | `cap-pagefile.ps1` — one load grew the auto-managed pagefile 14.6 → 192 GB on C: (FINDINGS §9); cap it dry-run-first |
 
 ## Negative results (do not follow the engine's docs on these)
@@ -107,42 +107,47 @@ one of two registration modes:
 | SYSTEM (boot, pre-login) | `register-strata-autoboot.ps1 -Apply -Elevate` | At startup | SYSTEM / Highest | **required** (UAC) |
 | User (per-login) | `register-strata-autoboot.ps1 -User -Apply` | At log on | you / Interactive | **none** |
 
-Both register the task **Strata Server (autoboot)** with action
-`conhost.exe --headless pwsh.exe -NoProfile -File start-strata-autoboot.ps1`
-— headless, so no console window can appear. The wrapper runs
-`preflight-ram.ps1` (abort if under 45 GB Available), then `start-strata.ps1`
+Register **exactly one active task**. Both modes use the task name **Strata
+Server (autoboot)** with a hidden `pwsh.exe -WindowStyle Hidden -File
+start-strata-autoboot.ps1` action. Running PowerShell directly preserves the
+wrapper exit code in Task Scheduler; `conhost.exe --headless` incorrectly
+reported success for a failed child on this machine. The wrapper runs
+`preflight-ram.ps1` (abort if under 50 GB Available), then `start-strata.ps1`
 (idempotent: health-check, start, warm-up), and logs the verdict to
-`C:\Strata\repo\strata-autoboot.log` (exit 0 served+warm, 1 low RAM, 2 load failed).
+`C:\Strata\repo\strata-autoboot.log` (exit 0 served+warm, 1 low RAM, 2 duplicate
+or load failed).
+An exclusive lock held through preflight and warm-up prevents concurrent wrapper
+instances from starting duplicate engines.
 
 **Which mode?** SYSTEM fires before any logon (true "on reboot"), but runs in
-session 0 where the HIP/WDDM GPU context is unproven. The user/AtLogOn mode runs
-in the interactive desktop session — the safer bet for GPU access — and needs no
-elevation. Verify either one without rebooting:
+session 0 where GPU availability remains boot-order dependent. The user/AtLogOn
+mode runs in the interactive desktop session and needs no elevation, but may
+still fire before the AMD driver is ready. Manual start is the safe default for
+this host until a single-mode task is reverified across at least one clean
+reboot. Verify a chosen mode without rebooting:
 
     Start-ScheduledTask -TaskName 'Strata Server (autoboot)'   # may need elevation for a SYSTEM task
     Invoke-RestMethod http://127.0.0.1:8095/health             # loaded:true
 
 Remove it with `pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate`.
 
-**Status (2026-10-13):** complete and validated.
+**Status (2026-12-23):** autoboot rolled back after a real boot incident.
 
 - **SYSTEM session-0 GPU access: CONFIRMED.** `peer_vram_test.exe` run as
   `NT AUTHORITY\SYSTEM` in session 0 (via a throwaway SYSTEM task) enumerated both
   GPUs (RX 7900 XTX gfx1100 + Radeon 8060S gfx1151), ran the HIP copies, and
   exited 0 — so the boot-context GPU concern is resolved, not merely assumed.
-- **Headless SYSTEM run: CONFIRMED.** `Strata Server (autoboot)` executed at boot
-  context; the log shows `autoboot: begin` → `skipped - RAM preflight failed`
-  (it fired under SYSTEM, ran windowless, and gated correctly — Available RAM was
-  44.5 GB vs the 45 GB threshold while the model was already resident).
-- The full 54 GB load was not re-run in-session (RAM pressure; the kit's
-  pagefile incident). At the next boot RAM is free, so the gate passes and the
-  engine loads.
-
-Two tasks exist, both **Ready** and both pointing at the same wrapper:
-**Strata Server (autoboot)** (SYSTEM / AtStartup — the original request) and
-**Strata AtLogOn** (cubecloud-io / AtLogOn — the no-elevation fallback). After a
-restart both may fire; that is harmless because `start-strata.ps1` is idempotent
-(health-check first). To keep only one, remove the other from an elevated shell:
+- **Historical peer-GPU access is not a Strata readiness guarantee.** On
+  2026-12-23, two tasks fired within seconds; the wrapper log shows duplicate
+  begins, overlapping engine starts, and both Windows logs and the subsequent
+  hard reboot prove the system did not tolerate that startup load. The later
+  boot also reported `no ROCm-capable device is detected`.
+- **Do not keep both modes.** The original host retained
+  **Strata Server (autoboot)** (SYSTEM / AtStartup) and **Strata AtLogOn**
+  (user / AtLogOn). That configuration is unsafe even though the launcher is
+  idempotent: two processes can both pass the `/health` check before either
+  becomes visible. Keep exactly one active task, or disable both and start
+  manually. To remove either task:
 
     pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate                                  # SYSTEM task
     pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate -TaskName 'Strata AtLogOn'        # logon task

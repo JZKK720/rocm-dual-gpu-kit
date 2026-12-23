@@ -283,7 +283,7 @@ model on this box: the **Strata engine** (v0.1.40.2, IQ2_XS pack) decodes at
 - **Negative results:** `--mtp-q4` crashes the engine (0xC0000409); `STRATA_PF_FUSED=1` measures **−12% prefill** on gfx1100 despite docs claiming +12%.
 - Phase 4 (iGPU split via `--gpus`) is **Linux-only**; Windows serves one card per model.
 - hipBLASLt calibration tables for gfx1100: +32–82% prefill; verify `fallbacks=0` via `STRATA_HIPBLASLT_VERBOSE=1`.
-- Ops scripts: `preflight-ram.ps1` (45 GB Available), `cap-pagefile.ps1` (dry-run default), `start-strata.ps1` (idempotent + warm-up retry).
+- Ops scripts: `preflight-ram.ps1` (50 GB Available), `cap-pagefile.ps1` (dry-run default), `start-strata.ps1` (idempotent + warm-up retry).
 
 Full details: [bench/README.md](bench/README.md).
 
