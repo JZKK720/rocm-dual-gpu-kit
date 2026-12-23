@@ -52,6 +52,8 @@ For running local AI models (like Gemma, Qwen, etc.) through Ollama:
 - **Two models at once**: Load one large model on the iGPU (64.00 GiB measured aperture — fits most models) and one smaller model on the dGPU (24 GB). Both run at the same time, serving different users or tasks in parallel.
 - **Single model**: Runs entirely on the iGPU, which has enough memory for most models up to ~70 billion parameters.
 
+Current Ollama 0.40.25 loads its own separately bundled signed `rocm_v7_1` backend. Switching the system HIP SDK to 7.2.0 affects SDK and toolchain users only; it does not optimize Ollama's backend.
+
 ## What was verified?
 
 All findings were tested on real hardware:
@@ -61,7 +63,7 @@ All findings were tested on real hardware:
 | **Processor** | AMD Ryzen AI MAX+ 395 (Strix Halo) |
 | **iGPU** | AMD Radeon 8060S Graphics (gfx1151) — UMA, no dedicated memory; 64.00 GiB measured aperture |
 | **dGPU** | AMD Radeon RX 7900 XTX (gfx1100) — 24 GB dedicated memory |
-| **Software** | AMD HIP SDK 7.1.0, TheRock 7.13.0, Ollama 0.34.1 |
+| **Software** | AMD HIP SDK 7.2.0, TheRock 7.13.0, Ollama 0.40.25 |
 | **Driver** | AMD Adrenalin 32.0.31019.2002 |
 
 ## Performance: what to expect

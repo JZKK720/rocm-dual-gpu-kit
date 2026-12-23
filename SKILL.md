@@ -1,12 +1,12 @@
 ---
 name: rocm-dual-gpu-kit
-description: "Reproducible AMD dual-GPU ROCm setup: TheRock pip wheels for the iGPU + HIP SDK 7.1.0 for the dGPU. Detects hardware (Strix Halo, Strix Point, Phoenix, Rembrandt, Van Gogh, RDNA 3/4) and adapts. Use when the user wants to set up, validate, or troubleshoot a dual-GPU ROCm box on Windows. Triggers: 'set up ROCm on this box', 'make my dGPU work', 'install AMD HIP', 'reproduce the cubecloud dual-GPU setup', 'gfx1151 / gfx1100 / gfx1201 setup', 'TheRock pip install', 'Strix Halo GPU setup', 'RX 7900 XTX ROCm', 'rebuild iGPU venv'."
+description: "Reproducible AMD dual-GPU ROCm setup: TheRock pip wheels for the iGPU + HIP SDK 7.2.0 for the dGPU. Detects hardware (Strix Halo, Strix Point, Phoenix, Rembrandt, Van Gogh, RDNA 3/4) and adapts. Use when the user wants to set up, validate, or troubleshoot a dual-GPU ROCm box on Windows. Triggers: 'set up ROCm on this box', 'make my dGPU work', 'install AMD HIP', 'reproduce the cubecloud dual-GPU setup', 'gfx1151 / gfx1100 / gfx1201 setup', 'TheRock pip install', 'Strix Halo GPU setup', 'RX 7900 XTX ROCm', 'rebuild iGPU venv'."
 license: Apache-2.0
 metadata:
   author: cubecloud Limited
   homepage: https://cubecloud.io
   repository: https://github.com/JZKK720/rocm-dual-gpu-kit
-  version: "1.5.0"
+  version: "1.5.1"
   applies_to: Windows 11
   python: "3.12.x"
   amd_driver: "Adrenalin 32.0.31019.2002 (or later)"
@@ -45,7 +45,7 @@ This skill walks the user through reproducing the **cubecloud Option 2** dual-GP
 | Disk | ~25 GB (iGPU venv 22 GB + HIP SDK 3 GB) |
 | Languages | README in EN / zh-CN / ja-JP / ko-KR |
 | License | Apache 2.0 (cubecloud Limited) |
-| Verified on | Strix Halo + RX 7900 XTX, Adrenalin 32.0.31019.2002, HIP SDK 7.1.0, TheRock 7.13.0 |
+| Verified on | Strix Halo + RX 7900 XTX, Adrenalin 32.0.31019.2002, HIP SDK 7.2.0, TheRock 7.13.0 |
 
 ## Steps
 
@@ -55,7 +55,7 @@ Follow each step in sequence unless the user provides `skip-to-step N`.
 
 Ask or check:
 - [ ] AMD Adrenalin / Adrenalin PRO driver installed (enumerates both GPUs)
-- [ ] AMD HIP SDK 7.1.0+ installed (default path: `C:\Program Files\AMD\ROCm\7.1\`)
+- [ ] AMD HIP SDK 7.2.0 installed (default path: `C:\Program Files\AMD\ROCm\7.2\`; 7.1 remains selectable for rollback)
 - [ ] Python 3.12.x installed (default: `C:\Program Files\Python312\python.exe`)
 - [ ] VS 2022 BuildTools with C++ workload + Windows SDK (optional, for dGPU C++ compile)
 - [ ] ~30 GB free disk on C:
@@ -88,7 +88,7 @@ Run `install-igpu-venv.ps1`. It:
 
 **Important install order** — install the 3 wheel packages first, then the `rocm` meta sdist. Skipping the meta leaves `rocm_sdk` module unimportable.
 
-Expected output: `rocm-sdk version` = 7.13.0 (or current), `rocm-sdk test` = 26/26 with 1 Linux-only skip.
+The installer defaults to TheRock 7.13.0. Expected output: `rocm-sdk version` = 7.13.0, `rocm-sdk test` = 26/26 with 1 Linux-only skip.
 
 ### Step 4 — Rewire env (machine scope, UAC)
 
@@ -127,8 +127,8 @@ Run `validate.ps1`. It exercises both stacks end-to-end:
 - `rocm-sdk test` should report 26 tests run, 1 skipped (Linux only), 0 failed
 
 **dGPU side (after activation):**
-- `hipconfig --version` should be 7.1.51803-d3a86bd04 (or current HIP SDK)
-- `hipconfig --rocmpath` should be `C:\Program Files\AMD\ROCm\7.1\`
+- `hipconfig --version` should report HIP SDK 7.2.0
+- `hipconfig --rocmpath` should be `C:\Program Files\AMD\ROCm\7.2\`
 - If `vector_add.cpp` is present, `dgpu-build-template.ps1` builds it for the dGPU arch and runs on the dGPU. Expected: `dGPU HIP smoke test: PASS` with `gcnArchName: gfx1100` (or whatever dGPU arch).
 
 If anything fails, the `Known issues` section in README.md covers:
@@ -143,7 +143,7 @@ If anything fails, the `Known issues` section in README.md covers:
 |---|---|
 | Strix Point (HX 370/470, gfx1155) | `$INDEX = 'https://repo.amd.com/rocm/whl/gfx1151/'` (try first); may need to wait for gfx1155 wheel index |
 | Rembrandt / Phoenix (gfx1103) | `$INDEX = 'https://repo.amd.com/rocm/whl/gfx110X-all/'`; `-libraries-gfx110x-all` |
-| RX 7600 XT (gfx1100) | HIP SDK 7.1.0 supports it; no edit needed |
+| RX 7600 XT (gfx1100) | HIP SDK 7.2.0 supports it; no edit needed |
 | RX 9070 / 9070 XT (gfx1201) | Verify HIP SDK supports gfx1201; may need HIP SDK upgrade |
 | RX 6600 (gfx1031) | Check HIP SDK support; `--offload-arch=gfx1031` |
 
@@ -151,12 +151,13 @@ If anything fails, the `Known issues` section in README.md covers:
 
 1. **iGPU = TheRock; dGPU = HIP SDK.** Never reverse.
 2. **Install order**: 3 wheels FIRST, `rocm` meta sdist LAST. Skipping the meta leaves the importable `rocm_sdk` module missing.
-3. **`HIP_PATH` shadowing**: HIP SDK 7.1.0's `hipconfig` reads `HIP_PATH` from env. The iGPU venv's `HIP_PATH` shadows the dGPU's. Activation MUST clear and re-set.
+3. **`HIP_PATH` shadowing**: HIP SDK 7.2.0's `hipconfig` reads `HIP_PATH` from env. The iGPU venv's `HIP_PATH` shadows the dGPU's. Activation MUST clear and re-set.
 4. **`hipcc.bat` mishandles paths with spaces**. Always invoke `clang.exe` directly with `--driver-mode=g++ --hip-link`.
 5. **`--offload-arch=<dGPU-arch>` is mandatory** for HIP SDK compile. Default `gfx906` will fail at runtime on a different dGPU.
 6. **Driver-level `non-peers`**: most iGPU+dGPU pairs are non-peers. No direct GPU-GPU copy.
 7. **`OLLAMA_VULKAN=true` enumerates both GPUs regardless of `HIP_VISIBLE_DEVICES`**. To hide the dGPU from Ollama, set `OLLAMA_VULKAN=false` **and** `HIP_VISIBLE_DEVICES=0` — either alone is not sufficient.
 8. **Driver is the source of truth for `gcnArchName`**. Always confirm with `hipInfo` from each ROCm install.
+9. **Ollama is separate from the system HIP SDK.** Current Ollama 0.40.25 ships and loads its own signed `rocm_v7_1` bundle; the system HIP 7.2 switch affects SDK/toolchain consumers only and does not optimize Ollama.
 
 ## See also
 

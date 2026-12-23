@@ -18,6 +18,11 @@
 # Auto-installs the iGPU TheRock venv based on hardware detection.
 # Reads env from detect-hardware.ps1 output (DETECT_IGPU_ARCH, DETECT_IGPU_INDEX, etc).
 
+param(
+    [ValidateNotNullOrEmpty()]
+    [string]$TheRockVersion = '7.13.0'
+)
+
 $ErrorActionPreference = 'Stop'
 
 # Re-run detection if env not set
@@ -42,8 +47,8 @@ foreach ($c in @('C:\Program Files\Python312\python.exe','C:\Program Files\Pytho
 }
 if (-not $py) { throw "No system Python 3.11/3.12 found at standard paths." }
 
-# Detect TheRock version from the index (or use a known stable one)
-$ver = '7.13.0'   # adjust if a newer one is available
+# Use the explicit default pin unless the caller deliberately overrides it.
+$ver = $TheRockVersion
 $baseUrl = "https://repo.amd.com/rocm/whl/$index/"
 $pkgUrl  = "$baseUrl$lib/"
 $wheelBase = $lib -replace '_','-'

@@ -90,3 +90,25 @@ Describe 'HIP SDK wiring' {
         $text | Should -Not -Match 'C:\\Program Files\\AMD\\ROCm\\7\.1\\bin\\clang\.exe'
     }
 }
+
+Describe 'Current release metadata' {
+    It 'pins TheRock 7.13 as a parameterized install default' {
+        $text = Get-Content (Join-Path $RepoRoot 'install-igpu-venv.ps1') -Raw
+        $text | Should -Match '\[string\]\$TheRockVersion\s*=\s*''7\.13\.0'''
+        $text | Should -Match '\$ver\s*=\s*\$TheRockVersion'
+    }
+
+    It 'advertises HIP 7.2 and TheRock 7.13 in kit metadata' {
+        $kit = Get-Content (Join-Path $RepoRoot 'kit.json') -Raw | ConvertFrom-Json
+        $kit.developed_for.hip_sdk | Should -Match '7\.2'
+        $kit.developed_for.therock | Should -Be '7.13.0'
+    }
+
+    It 'documents Ollama as a separately bundled ROCm 7.1 backend' {
+        $technical = Get-Content (Join-Path $RepoRoot 'TECHNICAL.md') -Raw
+        $agents = Get-Content (Join-Path $RepoRoot 'AGENTS.md') -Raw
+        $technical | Should -Match 'rocm_v7_1'
+        $technical | Should -Match 'bundled'
+        $agents | Should -Match 'Ollama.*bundled|bundled.*Ollama'
+    }
+}

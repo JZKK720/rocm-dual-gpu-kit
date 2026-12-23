@@ -24,7 +24,7 @@ Read these before doing anything else. Violating any of them will break the setu
 
 1. **iGPU uses TheRock pip wheels; dGPU uses HIP SDK system install.** Never swap these targets.
 2. **Install order**: 3 wheel packages FIRST (`rocm_bootstrap`, `rocm-sdk-core`, `rocm-sdk-devel`, `rocm-sdk-libraries-<target>`), THEN the `rocm` meta sdist. The meta provides the importable `rocm_sdk` module — without it, `python -m rocm_sdk` errors with "No module named rocm_sdk".
-3. **`HIP_PATH` shadowing**: HIP SDK 7.1.0's `hipconfig` reads `HIP_PATH` from env. The iGPU venv's `HIP_PATH` will shadow the dGPU's. Activation scripts MUST clear and re-set `HIP_PATH` to the HIP SDK dir.
+3. **`HIP_PATH` shadowing**: HIP SDK 7.2.0's `hipconfig` reads `HIP_PATH` from env. The iGPU venv's `HIP_PATH` will shadow the dGPU's. Activation scripts MUST clear and re-set `HIP_PATH` to the HIP SDK dir.
 4. **`hipcc.bat` mishandles paths with spaces**. Always invoke `clang.exe` directly with `--driver-mode=g++ --hip-link`. Never use `& hipcc ...` for paths with spaces.
 5. **`--offload-arch=<dGPU-arch>` is mandatory** for HIP SDK compile. Default is `gfx906`, which will produce "device kernel image is invalid" at runtime if the dGPU is different.
 6. **Driver-level `non-peers`**: most iGPU+dGPU pairs are non-peers. Direct GPU-GPU copy doesn't work. Use host-memory staging.
@@ -39,7 +39,7 @@ User wants dual-GPU ROCm setup
     │      → outputs DETECT_IGPU_ARCH, DETECT_DGPU_ARCH, DETECT_HIP_SDK, DETECT_MSVC_INC, etc.
     │
     ├── 2. Ask the user (or detect):
-    │      a. Is HIP SDK 7.1.0+ already installed?  If NO → instruct to install first.
+    │      a. Is HIP SDK 7.2.0 installed?  If NO → instruct to install first. Keep 7.1 only as an explicit rollback.
     │      b. Is VS 2022 BuildTools installed?       If NO → dGPU C++ compile won't work; runtime only.
     │      c. Is Python 3.12.x installed?            If NO → install from python.org first.
     │      d. Is AMD Adrenalin driver installed?     If NO → install first.
@@ -76,14 +76,14 @@ If the user's hardware differs from the verified Strix Halo + RX 7900 XTX, edit 
 |---|---|
 | Strix Point iGPU (gfx1155) | `install-igpu-venv.ps1` → `$INDEX = 'https://repo.amd.com/rocm/whl/gfx1151/'` (try first) |
 | Rembrandt / Phoenix iGPU (gfx1103) | `$INDEX = 'https://repo.amd.com/rocm/whl/gfx110X-all/'` |
-| RX 7600 XT dGPU (gfx1100) | Already supported by HIP SDK 7.1.0; no edit needed |
+| RX 7600 XT dGPU (gfx1100) | Already supported by HIP SDK 7.2.0; no edit needed |
 | RX 9070 dGPU (gfx1201) | Verify HIP SDK supports gfx1201; may need HIP SDK upgrade |
 | Visual Studio BuildTools missing | dGPU C++ compile step will fail; runtime only |
 
 ## Disk budget
 
 - iGPU TheRock venv: ~22 GB
-- HIP SDK 7.1.0: ~3 GB
+- HIP SDK 7.2.0: ~3 GB
 - dGPU C++ toolchain uses HIP SDK + MSVC; no extra disk
 
 If the user has < 30 GB free on C:, warn them before installing.
@@ -117,9 +117,9 @@ Use a read-first triage for any "free space on C:\" request. The kit itself is n
 
 After running the kit:
 1. `validate.ps1` output (iGPU rocm-sdk test count, dGPU vector_add PASS/FAIL)
-2. `rocm-sdk version` (should be 7.13.0 or whatever current is)
+2. `rocm-sdk version` (should be 7.13.0)
 3. `rocm-sdk targets` (should be the iGPU arch)
-4. `hipconfig --version` and `hipconfig --rocmpath` after `activate-dgpu.ps1` (should report HIP SDK 7.x)
+4. `hipconfig --version` and `hipconfig --rocmpath` after `activate-dgpu.ps1` (should report HIP SDK 7.2.0 and `C:\Program Files\AMD\ROCm\7.2`)
 5. Disk free before and after (the kit doesn't reclaim disk; it consumes ~25 GB)
 6. Any deviations from the README (e.g. "I had to use gfx12-generic because gfx1151 doesn't have wheels yet")
 
@@ -127,13 +127,15 @@ After running the kit:
 
 The kit now includes tools to accelerate local LLM inference using both GPUs simultaneously.
 
+Current Ollama 0.40.25 ships and loads a separate signed `rocm_v7_1` bundle from its own installation. The system HIP SDK 7.2.0 switch affects SDK/toolchain consumers only; it does not optimize, replace, or retarget Ollama's bundled ROCm backend.
+
 ### Non-peers VRAM constraint (verified)
 
 `hipInfo` reports both devices as `non-peers` on Strix Halo + RX 7900 XTX:
 - `hipDeviceCanAccessPeer(0→1)`: 0 (no direct peer access)
 - `hipDeviceCanAccessPeer(1→0)`: 0 (no direct peer access)
 - `hipDeviceEnablePeerAccess`: fails with err=101
-- `hipMemcpyPeer`: **works** — HIP SDK 7.1.0 transparently falls back to host-memory staging
+- `hipMemcpyPeer`: **works in the historical HIP 7.1 verification** — the runtime transparently falls back to host-memory staging
 
 Run `test-peer-vram.ps1` to verify on any box. Expected: `PEER COPY: PASS (transparent host staging)` and `STAGING COPY: PASS`.
 
@@ -183,7 +185,7 @@ The kit can bring the **XDNA2 NPU** (Ryzen AI MAX+ 395, `PCI\VEN_1022&DEV_17F0`)
 
 ### Why Ollama can't touch the NPU (verified)
 
-- Ollama 0.35.0's runner loads only `ggml-hip.dll` + `ggml-vulkan.dll`. There is no `ggml-xdna.dll` — llama.cpp has no merged NPU backend.
+- Ollama 0.40.25's runner loads only `ggml-hip.dll` + `ggml-vulkan.dll`. There is no `ggml-xdna.dll` — llama.cpp has no merged NPU backend.
 - HIP SDK exposes only `gfx*` targets through `gcnArchName`; XDNA is a separate stack (`kipudrv` driver + onnxruntime-genai / FastFlowLM), invisible to HIP API code.
 - Conclusion: no env switch or config makes an Ollama model partially run on the NPU. The NPU needs its own runtime — that is what Lemonade provides.
 

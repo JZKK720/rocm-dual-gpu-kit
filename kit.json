@@ -1,6 +1,6 @@
 {
   "kit_name": "rocm-dual-gpu-kit",
-  "kit_version": "1.5.0",
+  "kit_version": "1.5.1",
   "developed_on": "2026-06-09",
   "copyright": "Copyright 2026 cubecloud Limited (https://cubecloud.io)",
   "license": "Apache-2.0",
@@ -9,7 +9,7 @@
     "os": "Windows 11",
     "python": "3.12.10",
     "amd_driver": "Adrenalin 32.0.31019.2002",
-    "hip_sdk": "7.1.0 (7.1.51803-d3a86bd04)",
+    "hip_sdk": "7.2.0",
     "therock": "7.13.0",
     "vs": "Visual Studio 2022 BuildTools (MSVC 14.44.35207, Windows SDK 10.0.26100)"
   },
@@ -50,6 +50,16 @@
     "unregister_strata_autoboot": "unregister-strata-autoboot.ps1"
   },
   "changelog": [
+    {
+      "version": "1.5.1",
+      "date": "2026-12-23",
+      "additive": true,
+      "highlights": [
+        "HIP SDK 7.2.0 becomes the latest-first active default while 7.1 remains available for explicit rollback; detection, activation, diagnostics, and compilation agree on the same SDK.",
+        "TheRock remains pinned to current stable 7.13.0 and its installer version is now an explicit parameter without changing the verified package sequence.",
+        "Current documentation and Pester coverage distinguish active HIP 7.2 defaults from historical 7.1 benchmark evidence."
+      ]
+    },
     {
       "version": "1.5.0",
       "date": "2026-10-13",

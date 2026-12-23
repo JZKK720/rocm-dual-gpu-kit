@@ -15,24 +15,24 @@
 
 레시피는 다음 환경에서 개발 및 검증되었습니다:
 - AMD Adrenalin 드라이버 32.0.31019.2002 (Windows)
-- AMD HIP SDK 7.1.0 (`C:\Program Files\AMD\ROCm\7.1\`)
-- TheRock Python 휠 (`https://repo.amd.com/rocm/whl/<target>/`, 본 문서 작성 시점 7.13.0)
+- AMD HIP SDK 7.2.0 (`C:\Program Files\AMD\ROCm\7.2\`; 7.1은 명시적 롤백용으로 유지)
+- TheRock 7.13.0 Python 휠 (`https://repo.amd.com/rocm/whl/<target>/`)
 - Python 3.12.10 (시스템)
 - Visual Studio 2022 BuildTools (C++ 워크로드, Windows SDK 10.0.26100)
 
 **디스크 사용량**: TheRock venv당 약 22 GB, HIP SDK 약 3 GB. dGPU 측은 HIP SDK를 재사용하고, iGPU 측은 venv에서 실행.
 
-**본 툴킷을 재사용하는 시점에 버전이 변경되었을 수 있습니다 — `https://repo.amd.com/rocm/whl/<target>/`의 휠은 변경됩니다. 아래 방법은 버전에 의존하지 않습니다; 예제 명령의 URL은 설명용입니다.**
+**설치 프로그램은 기본적으로 TheRock 7.13.0으로 고정됩니다. `-TheRockVersion`은 패키지를 의도적으로 변경할 때 사용하는 명시적 재정의 값입니다. 패키지 설치 순서와 대상 인덱스 규칙은 그대로입니다.**
 
 ## 방법 (6단계)
 
 ### 단계 0 — 사전 준비
 
 1. **드라이버**: AMD Adrenalin PRO / Adrenalin (최신 WHQL) 설치. 두 GPU를 사용자 모드에 노출하고 `hipInfo` 데이터를 제공합니다.
-2. **HIP SDK 7.1.0** (또는 현재 버전): 8개 컴포넌트 모두 설치. 기본 설치 경로는 `C:\Program Files\AMD\ROCm\7.1\`.
+2. **HIP SDK 7.2.0**: 8개 컴포넌트 모두 설치. 기본 설치 경로는 `C:\Program Files\AMD\ROCm\7.2\`; 7.1은 명시적 롤백용으로 유지합니다.
 3. **Python 3.12.x** (시스템, 예: `C:\Program Files\Python312`).
 4. **VS 2022 BuildTools** (C++ 워크로드 + Windows SDK), 경로 `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\`. dGPU C++ 컴파일이 필요할 때만 필수.
-5. `hipInfo.exe`를 (`C:\Program Files\AMD\ROCm\7.1\bin\`에서) 실행하고 **각 디바이스의 `gcnArchName`을 기록**. 이것이 dGPU의 타겟입니다. 예:
+5. `hipInfo.exe`를 (`C:\Program Files\AMD\ROCm\7.2\bin\`에서) 실행하고 **각 디바이스의 `gcnArchName`을 기록**. 이것이 dGPU의 타겟입니다. 예:
 
    ```
    device#0  Name: AMD Radeon(TM) 8060S Graphics     gcnArchName: gfx1151   87.87 GB   <- Strix Halo iGPU
@@ -74,11 +74,11 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
 
 # 3. 로컬 캐시에서 설치 (네트워크 불필요, 휠-찾기-못함 경쟁 회피)
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir `
-    rocm_bootstrap==0.1.0 rocm-sdk-core==<버전> rocm-sdk-devel=<버전> rocm-sdk-libraries-<당신의_타겟>==<버전>
+    rocm_bootstrap==0.1.0 rocm-sdk-core==7.13.0 rocm-sdk-devel==7.13.0 rocm-sdk-libraries-<당신의_타겟>==7.13.0
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm
 
 # 4. 스모크 테스트
-& $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # <버전>
+& $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # 7.13.0
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk targets          # iGPU 아키텍처
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk test            # 26/26 (Linux용 1개 skip)
 & $VENV\.venv\bin\hipInfo.exe                                # 두 GPU 모두 나열, iGPU gcnArch 일치
@@ -113,7 +113,7 @@ Start-Process pwsh -ArgumentList '-NoProfile','-Command','Get-Command hipconfig,
 
 ### 단계 3 — dGPU 환경 (HIP SDK, 온디맨드 활성화)
 
-dGPU 측은 **별도의 venv가 필요하지 않습니다**. 시스템 HIP SDK 7.1.0이 이미 dGPU를 인식합니다. 활성화 스크립트는 단순히 iGPU venv의 `HIP_PATH` 섀도잉을 해제하고, HIP SDK의 `bin`/`lib`을 PATH 맨 앞에 추가합니다.
+dGPU 측은 **별도의 venv가 필요하지 않습니다**. 시스템 HIP SDK 7.2.0이 이미 dGPU를 인식합니다. 활성화 스크립트는 단순히 iGPU venv의 `HIP_PATH` 섀도잉을 해제하고, HIP SDK의 `bin`/`lib`을 PATH 맨 앞에 추가합니다.
 
 본 툴킷의 `activate-dgpu.ps1`과 `deactivate-dgpu.ps1`을 임의의 디렉터리(예: `C:\rocm-sdk-dgpu\`)에 배치하세요. 활성화 시 현재 환경을 스냅샷하고, 비활성화 시 복원합니다.
 
@@ -123,7 +123,7 @@ dGPU 측은 **별도의 venv가 필요하지 않습니다**. 시스템 HIP SDK 7
 
 **패턴 A: 미리 빌드된 .exe 실행** (커널이 이미 컴파일됨). `activate-dgpu.ps1` 실행 후 `HIP_VISIBLE_DEVICES=1 my_program.exe`.
 
-**패턴 B: 소스에서 컴파일**. HIP SDK 7.1.0의 `clang.exe`는 **MSVC 통합을 포함하지 않습니다**. 로컬의 Visual Studio BuildTools와 Windows SDK 경로를 알려줘야 합니다. 본 툴킷의 `dgpu-build-template.ps1`을 템플릿으로 사용하세요.
+**패턴 B: 소스에서 컴파일**. HIP SDK 7.2.0의 `clang.exe`는 **MSVC 통합을 포함하지 않습니다**. 로컬의 Visual Studio BuildTools와 Windows SDK 경로를 알려줘야 합니다. 본 툴킷의 `dgpu-build-template.ps1`을 템플릿으로 사용하세요.
 
 중요한 플래그: `--offload-arch=<당신의 dGPU 아키텍처>`. HIP SDK의 clang는 기본적으로 `gfx906`을 사용하므로, dGPU가 다른 경우 실행 시 "device kernel image is invalid" 오류가 발생합니다.
 
@@ -145,8 +145,8 @@ $env:HIP_VISIBLE_DEVICES = '1'; hipInfo                      # dGPU만
 |---|---|---|
 | **Strix Point (HX 370/470) iGPU (gfx1155)** | TheRock 인덱스: `gfx1151` (시도) 또는 `gfx12-generic` (가능 시); `-libraries-gfx1151` 필요할 수 있음 | 단계 1–5 동일 |
 | **Rembrandt / Phoenix (gfx1103) iGPU** | TheRock 인덱스: `gfx110X-all`; `-libraries-gfx110x-all` | 단계 1–5 동일 |
-| **RX 7600 XT (gfx1100) dGPU** | `--offload-arch=gfx1100`; HIP SDK 7.1.0이 이미 지원 | 단계 4만 |
-| **RX 9070 / 9070 XT (RDNA 4, gfx1201) dGPU** | `--offload-arch=gfx1201`; HIP SDK가 gfx1201 지원 여부 확인 (7.1.0+ 업데이트 필요할 수 있음) | 단계 4만; HIP SDK 업그레이드 필요할 수 있음 |
+| **RX 7600 XT (gfx1100) dGPU** | `--offload-arch=gfx1100`; HIP SDK 7.2.0이 이미 지원 | 단계 4만 |
+| **RX 9070 / 9070 XT (RDNA 4, gfx1201) dGPU** | `--offload-arch=gfx1201`; 설치된 HIP SDK 7.2.0 빌드가 gfx1201을 지원하는지 확인 | 단계 4만 |
 | **RDNA 2 (gfx1031, 예: RX 6600) dGPU** | `--offload-arch=gfx1031`; HIP SDK 지원 확인 | 단계 4만 |
 | **Visual Studio BuildTools 없음** | dGPU C++ 컴파일 불가; Python venv는 영향 없음 | 단계 4 실패, 런타임은 동작 |
 | **시스템 HIP SDK 없음** | dGPU 폴백 없음; dGPU 타겟용 TheRock 휠만 있다면 단계 1과 같은 방식으로 TheRock dGPU venv 설치 | 해당 없음 |
@@ -157,7 +157,7 @@ $env:HIP_VISIBLE_DEVICES = '1'; hipInfo                      # dGPU만
 - **드라이버 레벨 non-peer**: 두 GPU가 모두 보여도 AMD는 대부분의 iGPU/dGPU 쌍을 `non-peers`로 표시합니다 (예: Strix Halo + RX 7900 XTX, gfx1151 + gfx1100). GPU-GPU 직접 복사 불가. 호스트 메모리 경유 스테이징 필요.
 - **TheRock sdist 플레이버**: `https://repo.amd.com/rocm/whl/<target>/`의 `rocm-7.X.tar.gz`는 **타겟 특정** (인덱스마다 MD5가 다름). 항상 libraries 휠과 **같은** 인덱스에서 sdist를 다운로드하세요.
 - **휠 인덱스 캐시 오염**: `pip install --find-links`가 "No such file or directory: <abs_path>" 오류를 내면, 캐시에 남은 `*_index.html` 파일을 삭제하세요 — pip가 그것들을 `../` 상대 경로의 PEP 503 simple 페이지로 오인합니다.
-- **HIP_PATH 섀도잉**: HIP SDK 7.1.0의 `hipconfig`는 환경에서 `HIP_PATH`를 읽습니다. iGPU venv가 `HIP_PATH`를 설정하면, HIP SDK의 `hipconfig`가 iGPU venv 경로를 보고합니다. 활성화 스크립트는 `HIP_PATH`를 지우고 HIP SDK 디렉터리를 가리켜야 합니다.
+- **HIP_PATH 섀도잉**: HIP SDK 7.2.0의 `hipconfig`는 환경에서 `HIP_PATH`를 읽습니다. iGPU venv가 `HIP_PATH`를 설정하면, HIP SDK의 `hipconfig`가 iGPU venv 경로를 보고합니다. 활성화 스크립트는 `HIP_PATH`를 지우고 HIP SDK 디렉터리를 가리켜야 합니다.
 - **공백이 포함된 경로의 `hipcc.bat`은 작동하지 않음** (공백으로 토큰화됨). `--driver-mode=g++ --hip-link`로 `clang.exe`를 직접 호출하세요.
 
 ## 툴킷 파일 목록

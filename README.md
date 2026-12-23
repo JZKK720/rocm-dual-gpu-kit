@@ -53,6 +53,8 @@ For running local AI models through Ollama, LM Studio, or Lemonade Server:
 - **Single model**: Runs entirely on the iGPU, which has enough memory for most models up to ~70 billion parameters.
 - **NPU support**: LM Studio and Lemonade Server support the NPU (XDNA accelerator), which can offload part of the AI inference workload alongside the GPUs.
 
+Current Ollama 0.40.25 ships and loads a separate signed `rocm_v7_1` bundle from its own installation. The system HIP SDK 7.2 switch affects SDK/toolchain consumers only; it does not optimize or replace Ollama's bundled ROCm backend.
+
 ## Why add a dGPU?
 
 The purpose of adding a dGPU is not to reduce iGPU memory, but to **share the heavy workload with the iGPU**. When the iGPU is processing a large model, the dGPU can simultaneously run another model or handle other inference tasks, **accelerating overall model inference throughput**. Each GPU handles its own tasks, working together for higher total performance.
@@ -83,7 +85,7 @@ Besides Ollama, this box runs the **Strata engine**, which serves the same 125B-
 | **iGPU** | AMD Radeon 8060S Graphics (gfx1151) — UMA, no dedicated memory; 64.00 GiB measured aperture |
 | **dGPU** | AMD Radeon RX 7900 XTX (gfx1100) — 24 GB dedicated memory |
 | **NPU** | AMD XDNA2 (Strix Halo) — third accelerator via Lemonade + FastFlowLM (v1.3.0) |
-| **Software** | AMD HIP SDK 7.1.0, TheRock 7.13.0, Ollama 0.34.1, Lemonade 2026.39.1 |
+| **Software** | AMD HIP SDK 7.2.0, TheRock 7.13.0, Ollama 0.40.25, Lemonade 2026.39.1 |
 | **Driver** | AMD Adrenalin 32.0.31019.2002 |
 
 ## Who is this for?
@@ -100,7 +102,7 @@ Besides Ollama, this box runs the **Strata engine**, which serves the same 125B-
 4. **Validate**: `.\validate.ps1`
 5. **Configure Ollama dual-GPU**: `.\configure-ollama-dual-gpu.ps1`
 
-> ⚠️ Requires AMD Adrenalin driver, HIP SDK 7.1.0+, Python 3.12, and Windows 11.
+> ⚠️ Requires AMD Adrenalin driver, HIP SDK 7.2.0 (7.1 remains available for rollback), Python 3.12, and Windows 11.
 
 ## Documentation
 

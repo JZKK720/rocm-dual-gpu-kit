@@ -15,24 +15,24 @@
 
 方案在以下环境中开发验证：
 - AMD Adrenalin 驱动 32.0.31019.2002（Windows）
-- AMD HIP SDK 7.1.0（`C:\Program Files\AMD\ROCm\7.1\`）
-- TheRock Python 轮子包，源 `https://repo.amd.com/rocm/whl/<target>/`（本方案写作时为 7.13.0）
+- AMD HIP SDK 7.2.0（`C:\Program Files\AMD\ROCm\7.2\`；7.1 仅保留用于显式回滚）
+- TheRock 7.13.0 Python 轮子包，源 `https://repo.amd.com/rocm/whl/<target>/`
 - Python 3.12.10（系统级）
 - Visual Studio 2022 BuildTools（C++ 工作负载，Windows SDK 10.0.26100）
 
 **磁盘预算**：每个 TheRock 虚拟环境约 22 GB，HIP SDK 约 3 GB。dGPU 侧复用 HIP SDK，iGPU 侧运行在虚拟环境中。
 
-**再次使用本工具包时，版本可能已经更新 — `https://repo.amd.com/rocm/whl/<target>/` 的轮子包会变化。下方方法是版本无关的；示例命令中的 URL 仅作说明。**
+**安装程序默认将 TheRock 固定为 7.13.0；`-TheRockVersion` 是需要有意更换包版本时的显式覆盖参数。下方的包安装顺序与目标索引规则保持不变。**
 
 ## 方法（共六个阶段）
 
 ### 阶段 0 — 准备工作
 
 1. **驱动**：安装 AMD Adrenalin PRO / Adrenalin（最新 WHQL）。它会向用户态暴露两块 GPU 并提供 `hipInfo` 数据。
-2. **HIP SDK 7.1.0**（或当前版本）：安装全部 8 个组件。默认安装路径 `C:\Program Files\AMD\ROCm\7.1\`。
+2. **HIP SDK 7.2.0**：安装全部 8 个组件。默认安装路径 `C:\Program Files\AMD\ROCm\7.2\`；7.1 仅保留用于显式回滚。
 3. **Python 3.12.x**（系统级，例如 `C:\Program Files\Python312`）。
 4. **VS 2022 BuildTools**（C++ 工作负载 + Windows SDK），路径 `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\`。仅在需要为 dGPU 编译 C++ 时必需。
-5. 运行 `hipInfo.exe`（位于 `C:\Program\AMD\ROCm\7.1\bin\`），**记录**每块设备对应的 `gcnArchName`。这就是你 dGPU 的目标架构。例如：
+5. 运行 `hipInfo.exe`（位于 `C:\Program Files\AMD\ROCm\7.2\bin\`），**记录**每块设备对应的 `gcnArchName`。这就是你 dGPU 的目标架构。例如：
 
    ```
    # verbatim hipInfo output snapshot (2026-06): the iGPU's over-reported 87.87 GB is a WDDM
@@ -76,11 +76,11 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
 
 # 3. 从本地缓存安装（无需联网，避免找不到包的问题）
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir `
-    rocm_bootstrap==0.1.0 rocm-sdk-core==<版本> rocm-sdk-devel=<版本> rocm-sdk-libraries-<你的目标>==<版本>
+    rocm_bootstrap==0.1.0 rocm-sdk-core==7.13.0 rocm-sdk-devel==7.13.0 rocm-sdk-libraries-<你的目标>==7.13.0
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm
 
 # 4. 冒烟测试
-& $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # <版本>
+& $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # 7.13.0
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk targets          # 你的 iGPU 架构
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk test            # 26/26（1 个 Linux 跳过）
 & $VENV\.venv\bin\hipInfo.exe                                # 列出两块 GPU；iGPU 的 gcnArch 应匹配
@@ -115,7 +115,7 @@ Start-Process pwsh -ArgumentList '-NoProfile','-Command','Get-Command hipconfig,
 
 ### 阶段 3 — dGPU 环境（HIP SDK，按需激活）
 
-dGPU 侧**不需要**单独的虚拟环境。系统级 HIP SDK 7.1.0 已经能识别 dGPU。激活脚本只是清掉 iGPU 虚拟环境对 `HIP_PATH` 的覆盖，并把 HIP SDK 的 `bin`/`lib` 加到 PATH 前面。
+dGPU 侧**不需要**单独的虚拟环境。系统级 HIP SDK 7.2.0 已经能识别 dGPU。激活脚本只是清掉 iGPU 虚拟环境对 `HIP_PATH` 的覆盖，并把 HIP SDK 的 `bin`/`lib` 加到 PATH 前面。
 
 将本工具包中的 `activate-dgpu.ps1` 和 `deactivate-dgpu.ps1` 放到任意目录（如 `C:\rocm-sdk-dgpu\`）。它们在激活时给当前环境拍快照，停用时恢复。
 
@@ -125,7 +125,7 @@ dGPU 侧**不需要**单独的虚拟环境。系统级 HIP SDK 7.1.0 已经能�
 
 **方式 A：运行已编译的 .exe**（内核已编译好）。只需 `activate-dgpu.ps1` 然后 `HIP_VISIBLE_DEVICES=1 my_program.exe`。
 
-**方式 B：从源码编译**。HIP SDK 7.1.0 的 `clang.exe` **不包含** MSVC 集成。你必须告诉它本地的 Visual Studio BuildTools 和 Windows SDK 路径。以本工具包中的 `dgpu-build-template.ps1` 为模板。
+**方式 B：从源码编译**。HIP SDK 7.2.0 的 `clang.exe` **不包含** MSVC 集成。你必须告诉它本地的 Visual Studio BuildTools 和 Windows SDK 路径。以本工具包中的 `dgpu-build-template.ps1` 为模板。
 
 关键参数：`--offload-arch=<你的 dGPU 架构>`。HIP SDK 的 clang 默认 `gfx906`，如果你的 dGPU 不是 gfx906，运行时会出现 "device kernel image is invalid"。
 
@@ -148,8 +148,8 @@ $env:HIP_VISIBLE_DEVICES = '1'; hipInfo                      # 仅 dGPU
 | **Strix Halo（Ryzen AI MAX 395）iGPU（gfx1151）** | 无需修改 — 本工具包在此硬件上验证开发 | 阶段 1–5 全部适用 |
 | **Strix Point（HX 370/470）iGPU（gfx1155）** | TheRock 索引：`gfx1151`（尝试）或 `gfx12-generic`（如可用）；可能需要 `-libraries-gfx1151` | 阶段 1–5 保持不变 |
 | **Rembrandt / Phoenix（gfx1103）iGPU** | TheRock 索引：`gfx110X-all`；`-libraries-gfx110x-all` | 阶段 1–5 保持不变 |
-| **RX 7600 XT（gfx1100）dGPU** | `--offload-arch=gfx1100`；HIP SDK 7.1.0 已支持 | 仅阶段 4 |
-| **RX 9070 / 9070 XT（RDNA 4，gfx1201）dGPU** | `--offload-arch=gfx1201`；确认 HIP SDK 版本支持 gfx1201（7.1.0+ 可能需要更新） | 仅阶段 4；可能需要升级 HIP SDK |
+| **RX 7600 XT（gfx1100）dGPU** | `--offload-arch=gfx1100`；HIP SDK 7.2.0 已支持 | 仅阶段 4 |
+| **RX 9070 / 9070 XT（RDNA 4，gfx1201）dGPU** | `--offload-arch=gfx1201`；确认已安装的 HIP SDK 7.2.0 构建支持 gfx1201 | 仅阶段 4 |
 | **RDNA 2（gfx1031，如 RX 6600）dGPU** | `--offload-arch=gfx1031`；确认 HIP SDK 支持 | 仅阶段 4 |
 | **没有 Visual Studio BuildTools** | dGPU C++ 编译将无法工作；Python 虚拟环境侧不受影响 | 阶段 4 失败；运行时仍可用 |
 | **没有系统 HIP SDK** | dGPU 侧无可用回退；如果你只有 TheRock 轮子覆盖你的 dGPU 目标，按阶段 1 的方式安装 TheRock dGPU 虚拟环境 | 不适用 |
@@ -160,12 +160,14 @@ $env:HIP_VISIBLE_DEVICES = '1'; hipInfo                      # 仅 dGPU
 - **驱动级 non-peer**：即使两块 GPU 都可见，AMD 也会把大多数 iGPU/dGPU 配对标记为 `non-peers`（例如 Strix Halo + RX 7900 XTX，gfx1151 + gfx1100）。GPU-GPU 直接拷贝不可行。需走主机内存中转。
 - **TheRock sdist 风格**：`rocm-7.X.tar.gz` 来自 `https://repo.amd.com/rocm/whl/<target>/` 是**目标特定**的（不同索引的 MD5 不同）。始终从与你的 libraries 轮子**相同**的索引下载 sdist。
 - **轮子索引缓存污染**：如果 `pip install --find-links` 报 "No such file or directory: <abs_path>"，删除缓存中残留的 `*_index.html` 文件 — pip 会把它们误读为带 `../` 相对路径的 PEP 503 simple 页面。
-- **HIP_PATH 覆盖**：HIP SDK 7.1.0 的 `hipconfig` 从环境读 `HIP_PATH`。如果 iGPU 虚拟环境设置了 `HIP_PATH`，HIP SDK 的 `hipconfig` 会报告 iGPU 虚拟环境的路径。激活脚本必须清空 `HIP_PATH` 并设为 HIP SDK 目录。
+- **HIP_PATH 覆盖**：HIP SDK 7.2.0 的 `hipconfig` 从环境读 `HIP_PATH`。如果 iGPU 虚拟环境设置了 `HIP_PATH`，HIP SDK 的 `hipconfig` 会报告 iGPU 虚拟环境的路径。激活脚本必须清空 `HIP_PATH` 并设为 HIP SDK 目录。
 - **路径含空格的 `hipcc.bat` 不工作**（它按空格分词）。直接调用 `clang.exe`，使用 `--driver-mode=g++ --hip-link`。
 
 ## Ollama 双 GPU 加速（v1.2.0）
 
 本工具包现在包含利用两块 GPU 同时加速本地 LLM 推理的工具。
+
+**运行时边界**：当前 Ollama 0.40.25 从自身安装目录加载独立打包并签名的 `rocm_v7_1` 后端。系统 HIP SDK 切换到 7.2.0 只影响 SDK/工具链使用者，不会优化、替换或重新指向 Ollama 自带的 ROCm 后端。
 
 ### Non-peers VRAM 测试
 
@@ -180,7 +182,7 @@ PEER COPY: PASS (transparent host staging by HIP runtime)
 STAGING COPY: PASS
 ```
 
-**发现**：iGPU 和 dGPU **可以**在彼此之间拷贝 VRAM — 只是不能通过直接 peer-to-peer。HIP SDK 7.1.0 的 `hipMemcpyPeer` 在 peer 访问不可用时透明回退到主机内存中转，数据正确往返。
+**HIP 7.1 历史验证发现**：iGPU 和 dGPU **可以**在彼此之间拷贝 VRAM — 只是不能通过直接 peer-to-peer。HIP SDK 7.1.0 的 `hipMemcpyPeer` 在 peer 访问不可用时透明回退到主机内存中转，数据正确往返。
 
 ### Ollama 调度器行为
 

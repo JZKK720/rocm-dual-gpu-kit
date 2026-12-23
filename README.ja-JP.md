@@ -15,24 +15,24 @@
 
 レシピは以下の環境で開発・検証されました：
 - AMD Adrenalin ドライバ 32.0.31019.2002（Windows）
-- AMD HIP SDK 7.1.0（`C:\Program Files\AMD\ROCm\7.1\`）
-- TheRock Python ホイール（`https://repo.amd.com/rocm/whl/<target>/`、本ドキュメント執筆時点で 7.13.0）
+- AMD HIP SDK 7.2.0（`C:\Program Files\AMD\ROCm\7.2\`。7.1 は明示的なロールバック用に保持）
+- TheRock 7.13.0 Python ホイール（`https://repo.amd.com/rocm/whl/<target>/`）
 - Python 3.12.10（システム）
 - Visual Studio 2022 BuildTools（C++ ワークロード、Windows SDK 10.0.26100）
 
 **ディスク使用量**：TheRock 仮想環境あたり約 22 GB、HIP SDK  約 3 GB。dGPU 側は HIP SDK を再利用し、iGPU 側は仮想環境で動作。
 
-**本ツールキットを再利用する時点でバージョンが更新されている可能性があります。`https://repo.amd.com/rocm/whl/<target>/` のホイールは更新されます。下記メソッドはバージョンに依存しません。サンプルコマンドの URL は説明用です。**
+**インストーラーはデフォルトで TheRock 7.13.0 に固定されています。`-TheRockVersion` は、意図的にパッケージを変更する場合の明示的な上書きです。パッケージのインストール順序とターゲットインデックスのルールは変わりません。**
 
 ## メソッド（6 フェーズ）
 
 ### フェーズ 0 — 事前準備
 
 1. **ドライバ**：AMD Adrenalin PRO / Adrenalin（最新 WHQL）をインストール。両方の GPU をユーザーモードに公開し、`hipInfo` データを提供します。
-2. **HIP SDK 7.1.0**（または現行版）：8 つのコンポーネントをすべてインストール。デフォルトのインストール先は `C:\Program Files\AMD\ROCm\7.1\`。
+2. **HIP SDK 7.2.0**：8 つのコンポーネントをすべてインストール。デフォルトのインストール先は `C:\Program Files\AMD\ROCm\7.2\`。7.1 は明示的なロールバック用に保持します。
 3. **Python 3.12.x**（システム、例：`C:\Program Files\Python312`）。
 4. **VS 2022 BuildTools**（C++ ワークロード + Windows SDK）、`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\`。dGPU の C++ コンパイルを行う場合のみ必須。
-5. `hipInfo.exe`（`C:\Program Files\AMD\ROCm\7.1\bin\`）を実行し、**各デバイスの `gcnArchName` を記録**。これが dGPU のターゲットです。例：
+5. `hipInfo.exe`（`C:\Program Files\AMD\ROCm\7.2\bin\`）を実行し、**各デバイスの `gcnArchName` を記録**。これが dGPU のターゲットです。例：
 
    ```
    device#0  Name: AMD Radeon(TM) 8060S Graphics     gcnArchName: gfx1151   87.87 GB   <- Strix Halo iGPU
@@ -74,11 +74,11 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
 
 # 3. ローカルキャッシュからインストール（ネットワーク不要、ホイール未発見競合を回避）
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir `
-    rocm_bootstrap==0.1.0 rocm-sdk-core==<バージョン> rocm-sdk-devel=<バージョン> rocm-sdk-libraries-<あなたのターゲット>==<バージョン>
+    rocm_bootstrap==0.1.0 rocm-sdk-core==7.13.0 rocm-sdk-devel==7.13.0 rocm-sdk-libraries-<あなたのターゲット>==7.13.0
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm
 
 # 4. スモークテスト
-& $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # <バージョン>
+& $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # 7.13.0
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk targets          # iGPU アーキテクチャ
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk test            # 26/26（Linux 用 1 件 skip）
 & $VENV\.venv\bin\hipInfo.exe                                # 両方の GPU を列挙、iGPU の gcnArch が一致
@@ -113,7 +113,7 @@ Start-Process pwsh -ArgumentList '-NoProfile','-Command','Get-Command hipconfig,
 
 ### フェーズ 3 — dGPU 環境（HIP SDK、オンデマンド有効化）
 
-dGPU 側は **仮想環境を必要としません**。システム HIP SDK 7.1.0 がすでに dGPU を認識します。有効化スクリプトは iGPU 仮想環境の `HIP_PATH` シャドウをクリアし、HIP SDK の `bin`/`lib` を PATH の先頭に追加するだけです。
+dGPU 側は **仮想環境を必要としません**。システム HIP SDK 7.2.0 がすでに dGPU を認識します。有効化スクリプトは iGPU 仮想環境の `HIP_PATH` シャドウをクリアし、HIP SDK の `bin`/`lib` を PATH の先頭に追加するだけです。
 
 本ツールキットの `activate-dgpu.ps1` と `deactivate-dgpu.ps1` を任意のディレクトリ（例：`C:\rocm-sdk-dgpu\`）に配置してください。有効化時に現在の環境をスナップショットし、無効化時に復元します。
 
@@ -123,7 +123,7 @@ dGPU 側は **仮想環境を必要としません**。システム HIP SDK 7.1.
 
 **パターン A：ビルド済み .exe を実行**（カーネル既にコンパイル済み）。`activate-dgpu.ps1` を実行し、`HIP_VISIBLE_DEVICES=1 my_program.exe`。
 
-**パターン B：ソースからコンパイル**。HIP SDK 7.1.0 の `clang.exe` には **MSVC 統合が含まれていません**。ローカルの Visual Studio BuildTools と Windows SDK のパスを指定する必要があります。本ツールキットの `dgpu-build-template.ps1` をテンプレートとしてご利用ください。
+**パターン B：ソースからコンパイル**。HIP SDK 7.2.0 の `clang.exe` には **MSVC 統合が含まれていません**。ローカルの Visual Studio BuildTools と Windows SDK のパスを指定する必要があります。本ツールキットの `dgpu-build-template.ps1` をテンプレートとしてご利用ください。
 
 重要なフラグ：`--offload-arch=<あなたの dGPU アーキテクチャ>`。HIP SDK の clang はデフォルトで `gfx906` を使うため、dGPU がそれ以外だと実行時に "device kernel image is invalid" が発生します。
 
@@ -145,8 +145,8 @@ $env:HIP_VISIBLE_DEVICES = '1'; hipInfo                      # dGPU のみ
 |---|---|---|
 | **Strix Point（HX 370/470）iGPU（gfx1155）** | TheRock インデックス：`gfx1151`（試行）または `gfx12-generic`（利用可能な場合）；`-libraries-gfx1151` が必要な場合あり | フェーズ 1–5 同じ |
 | **Rembrandt / Phoenix（gfx1103）iGPU** | TheRock インデックス：`gfx110X-all`；`-libraries-gfx110x-all` | フェーズ 1–5 同じ |
-| **RX 7600 XT（gfx1100）dGPU** | `--offload-arch=gfx1100`；HIP SDK 7.1.0 は既にサポート | フェーズ 4 のみ |
-| **RX 9070 / 9070 XT（RDNA 4、gfx1201）dGPU** | `--offload-arch=gfx1201`；HIP SDK 7.1.0+ が gfx1201 をサポートするか確認 | フェーズ 4 のみ；HIP SDK のアップグレードが必要な場合あり |
+| **RX 7600 XT（gfx1100）dGPU** | `--offload-arch=gfx1100`；HIP SDK 7.2.0 は既にサポート | フェーズ 4 のみ |
+| **RX 9070 / 9070 XT（RDNA 4、gfx1201）dGPU** | `--offload-arch=gfx1201`；インストール済み HIP SDK 7.2.0 ビルドが gfx1201 をサポートするか確認 | フェーズ 4 のみ |
 | **RDNA 2（gfx1031、例：RX 6600）dGPU** | `--offload-arch=gfx1031`；HIP SDK のサポートを確認 | フェーズ 4 のみ |
 | **Visual Studio BuildTools がない** | dGPU C++ コンパイルは不可；Python 仮想環境側は影響なし | フェーズ 4 失敗、ランタイムは動作 |
 | **システム HIP SDK がない** | dGPU 側にフォールバックなし；dGPU ターゲット用の TheRock ホイールしかない場合は、フェーズ 1 と同じ方法で TheRock dGPU 仮想環境をインストール | 該当なし |
@@ -157,7 +157,7 @@ $env:HIP_VISIBLE_DEVICES = '1'; hipInfo                      # dGPU のみ
 - **ドライバレベル non-peer**：両方の GPU が見えても、AMD はほとんどの iGPU/dGPU ペアを `non-peers` としてマークします（例：Strix Halo + RX 7900 XTX、gfx1151 + gfx1100）。GPU-GPU 直接コピーは不可。ホストメモリ経由でのステージングが必要。
 - **TheRock sdist のフレーバー**：`https://repo.amd.com/rocm/whl/<target>/` の `rocm-7.X.tar.gz` は**ターゲット固有**（インデックスごとに MD5 が異なる）。必ず libraries ホイールと**同じ**インデックスから sdist をダウンロードしてください。
 - **ホイールインデックスのキャッシュ汚染**：`pip install --find-links` が "No such file or directory: <abs_path>" を出す場合、キャッシュに残った `*_index.html` ファイルを削除してください — pip はそれらを `../` 相対パスを持つ PEP 503 simple ページと誤認します。
-- **HIP_PATH のシャドウイング**：HIP SDK 7.1.0 の `hipconfig` は環境から `HIP_PATH` を読みます。iGPU 仮想環境が `HIP_PATH` を設定していると、HIP SDK の `hipconfig` は iGPU 仮想環境の経路を報告します。有効化スクリプトは `HIP_PATH` をクリアし、HIP SDK ディレクトリを指すように設定する必要があります。
+- **HIP_PATH のシャドウイング**：HIP SDK 7.2.0 の `hipconfig` は環境から `HIP_PATH` を読みます。iGPU 仮想環境が `HIP_PATH` を設定していると、HIP SDK の `hipconfig` は iGPU 仮想環境の経路を報告します。有効化スクリプトは `HIP_PATH` をクリアし、HIP SDK ディレクトリを指すように設定する必要があります。
 - **パスに空白を含む `hipcc.bat` は動作しない**（空白でトークン化される）。`--driver-mode=g++ --hip-link` を指定して `clang.exe` を直接呼び出してください。
 
 ## ツールキット内のファイル

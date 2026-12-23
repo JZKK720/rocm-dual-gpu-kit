@@ -52,6 +52,8 @@ AMD 把大多数 iGPU+dGPU 组合标记为**"非对等"（non-peers）**—— �
 - **同时运行两个模型**：在 iGPU（实测 64.00 GiB aperture —— 能容纳大多数模型）上加载一个大模型，在 dGPU（24 GB）上加载一个小模型。两者同时运行，为不同用户或任务并行服务。
 - **单个模型**：完全在 iGPU 上运行，其内存足以容纳大多数高达约 700 亿参数的模型。
 
+当前 Ollama 0.40.25 会从自身安装目录加载独立打包并签名的 `rocm_v7_1` 后端。将系统 HIP SDK 切换到 7.2.0 只影响 SDK/工具链使用者，不会优化或替换 Ollama 自带的 ROCm 后端。
+
 ## 验证了什么？
 
 所有发现均在真实硬件上测试验证：
@@ -61,7 +63,7 @@ AMD 把大多数 iGPU+dGPU 组合标记为**"非对等"（non-peers）**—— �
 | **处理器** | AMD Ryzen AI MAX+ 395（Strix Halo） |
 | **iGPU** | AMD Radeon 8060S Graphics（gfx1151）— UMA，无独立显存；实测 64.00 GiB aperture |
 | **dGPU** | AMD Radeon RX 7900 XTX（gfx1100）— 24 GB 专用内存 |
-| **软件** | AMD HIP SDK 7.1.0、TheRock 7.13.0、Ollama 0.34.1 |
+| **软件** | AMD HIP SDK 7.2.0、TheRock 7.13.0、Ollama 0.40.25 |
 | **驱动** | AMD Adrenalin 32.0.31019.2002 |
 
 ## 性能：预期效果

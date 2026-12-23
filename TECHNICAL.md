@@ -17,24 +17,24 @@ This kit reproduces the **Option 2** dual-GPU pattern that works on:
 
 The recipe was developed on:
 - AMD Adrenalin driver 32.0.31019.2002 (Windows)
-- AMD HIP SDK 7.1.0 (`C:\Program Files\AMD\ROCm\7.1\`)
-- TheRock Python wheels from `https://repo.amd.com/rocm/whl/<target>/` (7.13.0 at the time)
+- AMD HIP SDK 7.2.0 (`C:\Program Files\AMD\ROCm\7.2\`; 7.1 remains installed for explicit rollback)
+- TheRock 7.13.0 Python wheels from `https://repo.amd.com/rocm/whl/<target>/`
 - Python 3.12.10 (system)
 - Visual Studio 2022 BuildTools (C++ workload, Windows SDK 10.0.26100)
 
 **Disk budget**: ~22 GB per TheRock venv, ~3 GB HIP SDK. The dGPU side reuses HIP SDK; the iGPU side runs from a venv.
 
-**Versions may have shifted by the time you reuse this kit — the wheels in `https://repo.amd.com/rocm/whl/<target>/` change. The method below is version-stable; the URLs in the example commands are illustrative.**
+**The installer pins TheRock to 7.13.0 by default; `-TheRockVersion` is an explicit override for deliberate package changes. The package sequence and target-index rules below remain unchanged.**
 
 ## Method (six phases)
 
 ### Phase 0 — Pre-flight
 
 1. **Driver**: install AMD Adrenalin PRO / Adrenalin (latest WHQL). It enumerates both GPUs to user-mode and exposes `hipInfo` data.
-2. **HIP SDK 7.1.0** (or current): install all 8 components. Default install path `C:\Program Files\AMD\ROCm\7.1\`.
+2. **HIP SDK 7.2.0**: install all 8 components. Default install path `C:\Program Files\AMD\ROCm\7.2\`; keep 7.1 only for explicit rollback.
 3. **Python 3.12.x** (system, e.g. `C:\Program Files\Python312`).
 4. **VS 2022 BuildTools** (C++ workload + Windows SDK) at `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\`. Optional for dGPU C++ compile.
-5. Run `hipInfo.exe` from `C:\Program Files\AMD\ROCm\7.1\bin\` and **record** which `gcnArchName` shows up for which device. This is your dGPU's target. Example:
+5. Run `hipInfo.exe` from `C:\Program Files\AMD\ROCm\7.2\bin\` and **record** which `gcnArchName` shows up for which device. This is your dGPU's target. Example:
 
    ```
    device#0  Name: AMD Radeon(TM) 8060S Graphics     gcnArchName: gfx1151   87.87 GB   <- Strix Halo iGPU
@@ -76,11 +76,11 @@ New-Item -ItemType Directory -Force -Path $cache | Out-Null
 
 # 3. Install from local cache (no network needed, no wheel-not-found race)
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir `
-    rocm_bootstrap==0.1.0 rocm-sdk-core==<version> rocm-sdk-devel=<version> rocm-sdk-libraries-<your-target>==<version>
+    rocm_bootstrap==0.1.0 rocm-sdk-core==7.13.0 rocm-sdk-devel==7.13.0 rocm-sdk-libraries-<your-target>==7.13.0
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm
 
 # 4. Smoke test
-& $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # <version>
+& $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # 7.13.0
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk targets          # your iGPU arch
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk test            # 26/26 (1 Linux skip)
 & $VENV\.venv\bin\hipInfo.exe                                # enumerates both GPUs; iGPU gcnArch matches
@@ -115,7 +115,7 @@ Start-Process pwsh -ArgumentList '-NoProfile','-Command','Get-Command hipconfig,
 
 ### Phase 3 — dGPU env (HIP SDK on demand)
 
-The dGPU side **does not** need a venv. The system HIP SDK 7.1.0 already enumerates the dGPU. Activation just clears the iGPU venv's `HIP_PATH` shadow and prepends HIP SDK's `bin`/`lib`.
+The dGPU side **does not** need a venv. The system HIP SDK 7.2.0 already enumerates the dGPU. Activation just clears the iGPU venv's `HIP_PATH` shadow and prepends HIP SDK's `bin`/`lib`.
 
 Drop `activate-dgpu.ps1` and `deactivate-dgpu.ps1` (in this kit) at any directory, e.g. `C:\rocm-sdk-dgpu\`. They take a snapshot of the current env on activate and restore on deactivate.
 
@@ -125,7 +125,7 @@ Two patterns:
 
 **Pattern A: run a prebuilt .exe** (kernel already compiled). Just `activate-dgpu.ps1` then `HIP_VISIBLE_DEVICES=1 my_program.exe`.
 
-**Pattern B: compile from source**. HIP SDK 7.1.0's `clang.exe` does NOT bundle MSVC integration. You must point it at the local Visual Studio BuildTools and Windows SDK. Use the included `dgpu-build-template.ps1` as a starting point.
+**Pattern B: compile from source**. HIP SDK 7.2.0's `clang.exe` does NOT bundle MSVC integration. You must point it at the local Visual Studio BuildTools and Windows SDK. Use the included `dgpu-build-template.ps1` as a starting point.
 
 Critical flag: `--offload-arch=<your-dgpu-arch>`. HIP SDK's clang defaults to `gfx906` which will produce "device kernel image is invalid" at runtime if your dGPU is different.
 
@@ -148,8 +148,8 @@ $env:HIP_VISIBLE_DEVICES = '1'; hipInfo                      # dGPU only
 | **Strix Halo (Ryzen AI MAX 395) iGPU (gfx1151)** | No changes needed — this kit was developed and verified on this hardware | Phases 1-5 all apply |
 | **Strix Point (HX 370/470) iGPU (gfx1155)** | TheRock index: `gfx1151` (try) or `gfx12-generic` (if available); `-libraries-gfx1151` may be needed | Phases 1-5 same |
 | **Rembrandt / Phoenix (gfx1103) iGPU** | TheRock index: `gfx110X-all`; `-libraries-gfx110x-all` | Phases 1-5 same |
-| **RX 7600 XT (gfx1100) dGPU** | `--offload-arch=gfx1100`; HIP SDK 7.1.0 already supports it | Phase 4 only |
-| **RX 9070 / 9070 XT (RDNA 4, gfx1201) dGPU** | `--offload-arch=gfx1201`; check HIP SDK version supports gfx1201 (7.1.0+ may need update) | Phase 4 only; possibly upgrade HIP SDK |
+| **RX 7600 XT (gfx1100) dGPU** | `--offload-arch=gfx1100`; HIP SDK 7.2.0 supports it | Phase 4 only |
+| **RX 9070 / 9070 XT (RDNA 4, gfx1201) dGPU** | `--offload-arch=gfx1201`; verify HIP SDK 7.2.0 supports gfx1201 for the installed build | Phase 4 only |
 | **RDNA 2 (gfx1031, e.g. RX 6600) dGPU** | `--offload-arch=gfx1031`; check HIP SDK support | Phase 4 only |
 | **No Visual Studio BuildTools** | dGPU C++ compile won't work; Python venv side is unaffected | Phase 4 fails; runtime works |
 | **No system HIP SDK** | dGPU side has nothing to fall back to; if you only have TheRock wheels for your dGPU target, install a TheRock dGPU venv the same way as Phase 1 | n/a |
@@ -160,12 +160,14 @@ $env:HIP_VISIBLE_DEVICES = '1'; hipInfo                      # dGPU only
 - **Driver-level non-peers**: even when both GPUs are visible, AMD marks most iGPU/dGPU pairs as `non-peers` (e.g. Strix Halo + RX 7900 XTX, gfx1151 + gfx1100). Direct GPU-GPU copy is not possible. Use host-memory staging.
 - **TheRock sdist flavor**: the `rocm-7.X.tar.gz` sdist from `https://repo.amd.com/rocm/whl/<target>/` is **target-specific** (different MD5 per index). Always download the sdist from the **same** index as your libraries wheel.
 - **Wheels index cache pollution**: if you see "No such file or directory: <abs_path>" from `pip install --find-links`, delete any `*_index.html` files left in the cache from a previous attempt — pip misreads them as PEP 503 simple pages with `../` relative paths.
-- **HIP_PATH shadowing**: HIP SDK 7.1.0's `hipconfig` reads `HIP_PATH` from env. If the iGPU venv sets `HIP_PATH`, HIP SDK's `hipconfig` reports the iGPU venv's paths. The activation script must clear `HIP_PATH` and set it to the HIP SDK dir.
+- **HIP_PATH shadowing**: HIP SDK 7.2.0's `hipconfig` reads `HIP_PATH` from env. If the iGPU venv sets `HIP_PATH`, HIP SDK's `hipconfig` reports the iGPU venv's paths. The activation script must clear `HIP_PATH` and set it to the HIP SDK dir.
 - **hipcc.bat with paths containing spaces** doesn't work (it tokenizes on spaces). Invoke `clang.exe` directly with `--driver-mode=g++ --hip-link`.
 
 ## Ollama dual-GPU acceleration (v1.2.0)
 
-This kit now includes tools to accelerate local LLM inference using both GPUs simultaneously.
+This kit includes tools to accelerate local LLM inference using both GPUs simultaneously.
+
+**Runtime boundary:** Current Ollama 0.40.25 ships and loads a separate signed `rocm_v7_1` bundle from its own installation. Switching the system HIP SDK to 7.2.0 affects SDK/toolchain consumers only; it does not optimize, replace, or retarget Ollama's bundled ROCm backend.
 
 ### Non-peers VRAM test
 
@@ -180,7 +182,7 @@ PEER COPY: PASS (transparent host staging by HIP runtime)
 STAGING COPY: PASS
 ```
 
-**Finding**: The iGPU and dGPU **can** copy VRAM between each other — just not via direct peer-to-peer. HIP SDK 7.1.0's `hipMemcpyPeer` transparently falls back to host-memory staging when peer access is unavailable, and the data round-trips correctly.
+**Historical HIP 7.1 finding**: The iGPU and dGPU **can** copy VRAM between each other — just not via direct peer-to-peer. HIP SDK 7.1.0's `hipMemcpyPeer` transparently fell back to host-memory staging when peer access was unavailable, and the data round-tripped correctly.
 
 ### Ollama scheduler behavior
 
