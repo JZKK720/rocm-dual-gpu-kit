@@ -152,3 +152,27 @@ the `rocm_sdk` module. The pinned 7.13.0 wheel sequence was added to the
 existing venv without deleting it. `python -m rocm_sdk version` reports
 7.13.0, `targets` reports `gfx1151`, the 26/26 ROCm tests pass, and the full
 kit validator also passes its RX 7900 XTX HIP compile/run smoke test.
+
+## 11. 2026-12-23 HIP 7.2 and Ollama separation validation
+
+The current system HIP SDK default was upgraded from 7.1 to 7.2 without
+removing 7.1. Detection selected
+`C:\Program Files\AMD\ROCm\7.2`, and `7.2.60201-38d754472` compiled and ran the
+`gfx1100` dual-GPU validation on the RX 7900 XTX. The iGPU remained on the
+latest stable TheRock `7.13.0` / `gfx1151` package set with 26/26 tests passing.
+The explicit HIP 7.1 rollback compiled and ran the same kernel.
+
+HIP 7.2 peer-copy and host-staging validation both passed. Nested dGPU
+activation was hardened with a LIFO environment snapshot stack, so
+`HIP_PATH`, `ROCM_PATH`, `HIP_VISIBLE_DEVICES`, and `PATH` return to the exact
+caller state. The peer smoke test now uses `hipHostMalloc` only and no longer
+emits the HIP 7.2 `hipMallocHost` deprecation warning.
+
+Ollama 0.40.25 on endpoint 11434 remains healthy and intentionally separate.
+Its successful GPU request used `ggml-hip.dll`, hipBLAS, hipBLASLt, and
+rocBLAS from `lib\ollama\rocm_v7_1`; `amdhip64_7.dll` came from the
+AMD driver in `C:\Windows\System32`. Zero measured compute modules came from
+`C:\Program Files\AMD\ROCm\7.2`. The system HIP 7.2 upgrade is therefore a
+developer-toolchain upgrade, not an Ollama backend or optimization upgrade.
+Ollama remains on its vendor-signed ROCm 7.1 bundle until Ollama ships a
+different backend.

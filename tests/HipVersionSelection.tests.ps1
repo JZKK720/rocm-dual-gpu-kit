@@ -150,9 +150,11 @@ Describe 'dGPU activation environment stack' {
             Remove-Variable DGPU_ENV_STACK -Scope Global -ErrorAction SilentlyContinue
 
             . $ActivatePath -HipSdkRoot $root71
+            $env:HIP_VISIBLE_DEVICES = 'outer-visible'
             . $ActivatePath -HipSdkRoot $root72
             . (Join-Path $RepoRoot 'deactivate-dgpu.ps1')
             $env:HIP_PATH | Should -Be $root71
+            $env:HIP_VISIBLE_DEVICES | Should -Be 'outer-visible'
             . (Join-Path $RepoRoot 'deactivate-dgpu.ps1')
             $env:HIP_PATH | Should -Be 'C:\original-hip'
             $env:ROCM_PATH | Should -Be 'C:\original-rocm'
