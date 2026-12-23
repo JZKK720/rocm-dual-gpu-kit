@@ -91,8 +91,9 @@ The resolver must:
   environment snapshot/deactivation contract.
 - `diagnose-connection.ps1`: use the same latest-first policy so its runtime
   verdict describes the SDK activation will select.
-- `dgpu-build-template.ps1`: compile with `"$env:HIP_PATH\bin\clang.exe"` after
-  activation; remove the hard-coded 7.1 compiler path.
+- `dgpu-build-template.ps1`: accept the same optional HIP root override, compile
+  with `"$env:HIP_PATH\bin\clang.exe"` after activation, and remove the
+  hard-coded 7.1 compiler path.
 - `install-igpu-venv.ps1`: expose the already-current TheRock release as a
   parameter with a `7.13.0` default. Do not reinstall or remove the working
   venv during this upgrade.
