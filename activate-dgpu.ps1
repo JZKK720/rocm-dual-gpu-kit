@@ -27,15 +27,50 @@
 #   . C:\rocm-sdk-dgpu\activate-dgpu.ps1
 #   HIP_VISIBLE_DEVICES=1 my_program.exe
 #   . C:\rocm-sdk-dgpu\deactivate-dgpu.ps1
+param(
+    [string]$HipSdkRoot
+)
 
 $ErrorActionPreference = 'Stop'
 
-# Find HIP SDK
-$hipSdk = $null
-foreach ($c in @('C:\Program Files\AMD\ROCm\7.1','C:\Program Files\AMD\ROCm\7.0','C:\Program Files\AMD\ROCm\6.4','C:\Program Files\AMD\ROCm')) {
-    if ((Test-Path $c) -and (Test-Path (Join-Path $c 'bin\hipconfig.exe'))) { $hipSdk = $c; break }
+function Resolve-HipSdkRoot {
+    param(
+        [string]$PreferredRoot,
+        [string]$InstallRoot = 'C:\Program Files\AMD\ROCm',
+        [string]$Executable = 'bin\hipconfig.exe'
+    )
+
+    if ($PreferredRoot) {
+        $resolved = [IO.Path]::GetFullPath($PreferredRoot.TrimEnd('\'))
+        if (-not (Test-Path (Join-Path $resolved $Executable))) {
+            throw "HIP SDK override is invalid: $resolved"
+        }
+        return $resolved
+    }
+
+    $roots = @()
+    if (Test-Path $InstallRoot) {
+        $roots = Get-ChildItem $InstallRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+(\.\d+)*$' } |
+            ForEach-Object {
+                [pscustomobject]@{
+                    Path = $_.FullName
+                    Version = [version]$_.Name
+                }
+            } |
+            Sort-Object Version -Descending |
+            Select-Object -ExpandProperty Path
+    }
+
+    foreach ($root in @($roots) + @($InstallRoot)) {
+        if ($root -and (Test-Path (Join-Path $root $Executable))) {
+            return $root
+        }
+    }
+    throw "HIP SDK not found. Install HIP SDK 7.2.0 or pass -HipSdkRoot."
 }
-if (-not $hipSdk) { throw "HIP SDK not found at standard paths. Install HIP SDK 7.1.0 first." }
+
+$hipSdk = Resolve-HipSdkRoot -PreferredRoot $HipSdkRoot
 
 # Snapshot
 $global:DGPU_ENV_SNAPSHOT = @{
