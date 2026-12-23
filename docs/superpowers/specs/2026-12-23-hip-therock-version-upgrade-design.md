@@ -30,6 +30,19 @@ latest stable AMD packages available for this Windows/Strix Halo/RDNA 3 host:
    kit's `gfx1100` vector-add smoke test with exit 0.
 5. The kit currently selects 7.1 first in four runtime surfaces, so an installed
    7.2 SDK can exist without becoming the active default.
+6. Ollama 0.40.25 is not built against whichever system HIP SDK `HIP_PATH`
+   names. Its Windows package contains a signed `rocm_v7_1` backend with
+   `ggml-hip.dll`, hipBLAS, rocBLAS, and an Ollama-signed `amdhip64_7.dll`
+   10.0.3665.0. The endpoint on 11434 completed real GPU inference while its
+   parent process had `HIP_PATH=C:\Program Files\AMD\ROCm\7.2`; the runner
+   still loaded compute libraries from Ollama's `rocm_v7_1` directory and
+   `amdhip64_7.dll` from the AMD driver in `System32`.
+7. A controlled sequential comparison found both 7.1-parent and 7.2-parent
+   Ollama launches valid for inference, with identical runner arguments and
+   module paths. The observed throughput variance followed run order/device
+   scheduling rather than a change of the Ollama backend. This is evidence
+   that changing the kit's system HIP default must not be presented as an
+   Ollama HIP optimization upgrade.
 
 ## Approaches considered
 
@@ -101,7 +114,11 @@ The resolver must:
 ### Machine state
 
 - Keep both HIP installations.
-- Leave the user environment active at HIP 7.2.
+- Leave the user environment active at HIP 7.2 for SDK/toolchain consumers.
+- Do not alter, copy, or replace Ollama's
+  `lib\ollama\rocm_v7_1` runtime. Ollama remains on its vendor-bundled 7.1
+  compute stack until Ollama itself ships another backend. The system HIP
+  default is not an Ollama backend selection mechanism.
 - Do not alter Strata's bundled `amdhip64_7.dll`; Strata loads its own engine
   runtime from `C:\Strata\repo\engine\rocm\bin` and is outside this package
   upgrade.
@@ -138,7 +155,10 @@ Live verification will require:
 4. `hipInfo` enumerates both GPUs;
 5. the `gfx1100` vector-add compile/run passes on the RX 7900 XTX;
 6. connection diagnostics report all transport/driver/runtime layers OK;
-7. the complete Pester suite and PSScriptAnalyzer pass with no errors.
+7. Ollama endpoint 11434 completes a non-streaming GPU request after the
+   upgrade, and its runner still loads `ggml-hip.dll` / hipBLAS / rocBLAS from
+   `lib\ollama\rocm_v7_1`, not from the system HIP SDK;
+8. the complete Pester suite and PSScriptAnalyzer pass with no errors.
 
 ## Rollback
 
@@ -155,6 +175,8 @@ from Git while the 7.1 installation remains untouched.
 
 - Installing another GPU driver
 - Updating Strata's bundled HIP runtime
+- Updating, replacing, or claiming performance optimization of Ollama's
+  bundled `rocm_v7_1` backend
 - Updating or replacing model weights
 - Rebuilding TheRock 7.13 solely to produce the same version
 - Removing HIP 7.1 before HIP 7.2 has passed all live checks

@@ -27,6 +27,10 @@ TheRock 7.13.0, Windows 11, Python 3.12.
 - TheRock and HIP selection must not be inferred from a shadowing
   `HIP_PATH` environment variable.
 - No GPU driver, Strata runtime, WSL2, pagefile, or model-weight changes.
+- No changes to Ollama binaries, `lib\ollama\rocm_v7_1`, its configuration
+  script, or model placement.
+- Never claim HIP 7.2 optimizes Ollama inference; the endpoint uses Ollama's
+  vendor-bundled ROCm 7.1 backend.
 - Existing historical benchmark files that intentionally record HIP 7.1
   evidence remain historical and are not rewritten.
 - Commit messages must end with
@@ -306,7 +310,7 @@ git commit -m "feat: wire kit runtime to HIP 7.2" -m "Co-authored-by: Copilot <2
 
 **Files:**
 - Modify: `install-igpu-venv.ps1`
-- Modify: `kit.json`
+- - Modify: `kit.json`
 - Modify: `SKILL.md`
 - Modify: `AGENTS.md`
 - Modify: `README.md`
@@ -340,6 +344,14 @@ It 'advertises HIP 7.2 and TheRock 7.13 in kit metadata' {
     $kit = Get-Content (Join-Path $RepoRoot 'kit.json') -Raw | ConvertFrom-Json
     $kit.developed_for.hip_sdk | Should -Match '7\.2'
     $kit.developed_for.therock | Should -Be '7.13.0'
+}
+
+It 'documents Ollama as a separately bundled ROCm 7.1 backend' {
+    $technical = Get-Content (Join-Path $RepoRoot 'TECHNICAL.md') -Raw
+    $agents = Get-Content (Join-Path $RepoRoot 'AGENTS.md') -Raw
+    $technical | Should -Match 'rocm_v7_1'
+    $technical | Should -Match 'bundled'
+    $agents | Should -Match 'Ollama.*bundled|bundled.*Ollama'
 }
 ```
 
@@ -485,7 +497,38 @@ pwsh -NoProfile -File .\test-peer-vram.ps1
 Expected: transport, PCIe, driver, and HIP layers OK; `PEER COPY: PASS`
 and `STAGING COPY: PASS`.
 
-- [ ] **Step 5: Prove explicit HIP 7.1 rollback**
+- [ ] **Step 5: Verify Ollama 11434 remains on its own ROCm backend**
+
+Run:
+
+```powershell
+$body = @{
+    model = 'glm-ocr:q8_0'
+    prompt = 'In one sentence, why is a checksum useful?'
+    stream = $false
+    keep_alive = '30s'
+    options = @{ num_ctx = 2048; num_predict = 16 }
+} | ConvertTo-Json -Depth 5
+Invoke-RestMethod http://127.0.0.1:11434/api/generate `
+    -Method Post -Body $body -ContentType 'application/json'
+```
+
+Then identify the active `llama-server.exe` and verify:
+
+```powershell
+Get-Process -Name llama-server -Module |
+    Where-Object { $_.ModuleName -match 'ggml-hip|hipblas|rocblas|amdhip' } |
+    Select-Object ModuleName, FileName
+```
+
+Expected: the request succeeds and reports GPU use; `ggml-hip.dll`,
+`libhipblas.dll`, `libhipblaslt.dll`, and `rocblas.dll` resolve from
+`C:\Users\<user>\AppData\Local\Programs\Ollama\lib\ollama\rocm_v7_1`.
+`amdhip64_7.dll` may resolve from `C:\Windows\System32` as the AMD
+driver-provided runtime. None may resolve from
+`C:\Program Files\AMD\ROCm\7.2` as proof of a system-SDK optimization.
+
+- [ ] **Step 6: Prove explicit HIP 7.1 rollback**
 
 Run:
 
@@ -497,7 +540,7 @@ pwsh -NoProfile -File .\dgpu-build-template.ps1 `
 Expected: `7.1.51803-d3a86bd04`, then dGPU compile/run PASS, then the prior
 environment remains untouched because the rollback ran in a child process.
 
-- [ ] **Step 6: Run final repository verification**
+- [ ] **Step 7: Run final repository verification**
 
 Run:
 
@@ -510,10 +553,11 @@ git --no-pager status --short
 Expected: 72 tests pass, no whitespace errors, and only intended tracked files
 remain modified or committed per the task sequence.
 
-- [ ] **Step 7: Record measured result and commit only if source changed**
+- [ ] **Step 8: Record measured result and commit only if source changed**
 
 If a verification command exposed and required a source fix, append the measured
-HIP 7.2 result to `RE-EVALUATION.md`, run the full tests, then commit with:
+HIP 7.2 and Ollama separation result to `RE-EVALUATION.md`, run the full tests,
+then commit with:
 
 ```powershell
 git add -- bench/RE-EVALUATION.md
