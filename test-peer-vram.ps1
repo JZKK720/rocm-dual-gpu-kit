@@ -49,7 +49,7 @@ function Test-PeerVramVerdicts {
 $ErrorActionPreference = 'Stop'
 
 # 1. Detect hardware to populate $env:DETECT_DGPU_ARCH.
-. "$PSScriptRoot\detect-hardware.ps1" *> $null
+. "$PSScriptRoot\detect-hardware.ps1" -HipSdkRoot $HipSdkRoot *> $null
 $arch = $env:DETECT_DGPU_ARCH
 if (-not $arch) { throw "DETECT_DGPU_ARCH not set. Run detect-hardware.ps1 first." }
 

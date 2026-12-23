@@ -18,16 +18,30 @@
 # Detect iGPU / dGPU on this box, their gcnArchName, HIP SDK presence, MSVC, Python.
 # Drives the rest of the kit by writing $env:DETECT_* and printing a summary.
 
+param(
+    [string]$HipSdkRoot
+)
+
 function Resolve-HipSdkRoot {
     param(
         [string]$PreferredRoot,
-        [string]$InstallRoot = 'C:\Program Files\AMD\ROCm',
-        [string]$Executable = 'bin\hipconfig.exe'
+        [string]$InstallRoot = 'C:\Program Files\AMD\ROCm'
+    )
+
+    $requiredExecutables = @(
+        'bin\hipconfig.exe',
+        'bin\hipInfo.exe',
+        'bin\clang.exe',
+        'bin\lld-link.exe'
     )
 
     if ($PreferredRoot) {
         $resolved = [IO.Path]::GetFullPath($PreferredRoot)
-        if (-not (Test-Path (Join-Path $resolved $Executable) -PathType Leaf)) {
+        $missing = @(
+            $requiredExecutables |
+                Where-Object { -not (Test-Path (Join-Path $resolved $_) -PathType Leaf) }
+        )
+        if ($missing.Count -ne 0) {
             throw "HIP SDK override is invalid: $resolved"
         }
         return $resolved
@@ -54,11 +68,15 @@ function Resolve-HipSdkRoot {
     }
 
     foreach ($root in @($roots) + @($resolvedInstallRoot)) {
-        if ($root -and (Test-Path (Join-Path $root $Executable) -PathType Leaf)) {
+        $missing = @(
+            $requiredExecutables |
+                Where-Object { -not (Test-Path (Join-Path $root $_) -PathType Leaf) }
+        )
+        if ($root -and $missing.Count -eq 0) {
             return $root
         }
     }
-    throw "HIP SDK not found. Install HIP SDK 7.2.0 or pass -HipSdkRoot."
+    throw "Complete HIP SDK not found. Install HIP SDK 7.2.0 or pass -HipSdkRoot."
 }
 
 $ErrorActionPreference = 'Continue'
@@ -84,8 +102,9 @@ if ($null -eq $py) {
 "--- HIP SDK ---" | Write-Host
 $hipSdk = $null
 try {
-    $hipSdk = Resolve-HipSdkRoot
+    $hipSdk = Resolve-HipSdkRoot -PreferredRoot $HipSdkRoot
 } catch {
+    if ($HipSdkRoot) { throw }
     "  [!] $($_.Exception.Message)" | Write-Host -ForegroundColor Yellow
 }
 if ($null -eq $hipSdk) {
@@ -147,7 +166,7 @@ if ($hipInfo -and (Test-Path $hipInfo)) {
         else         { $dgpuTarget = $arch; $env:DETECT_DGPU_NAME = $nm; $env:DETECT_DGPU_ARCH = $arch }
     }
 } else {
-    "  [!] No hipInfo found. Install HIP SDK or a TheRock venv to enumerate." | Write-Host -ForegroundColor Yellow
+    "  [!] No hipInfo found at the selected HIP SDK root: $hipSdk" | Write-Host -ForegroundColor Yellow
 }
 
 # 5. Map gcnArchName to TheRock wheel index

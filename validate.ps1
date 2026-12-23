@@ -18,12 +18,16 @@
 # End-to-end validation of the dual-GPU setup. Runs in a fresh pwsh subprocess
 # so it tests the real rewired env, not the parent shell's cached one.
 
+param(
+    [string]$HipSdkRoot
+)
+
 $ErrorActionPreference = 'Stop'
 $log = 'C:\rocm-sdk-dgpu\validate.log'
 Remove-Item -Force $log -ErrorAction SilentlyContinue
 
 # Detect hardware
-. "$PSScriptRoot\detect-hardware.ps1" *> $null
+. "$PSScriptRoot\detect-hardware.ps1" -HipSdkRoot $HipSdkRoot *> $null
 
 # Auto-find a tiny HIP C++ file to compile for the dGPU
 $SRC = $null
@@ -61,7 +65,7 @@ if ($env:DETECT_HIP_SDK -and (Test-Path $env:DETECT_HIP_SDK)) {
     $localErrPref = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
 
-    . "$PSScriptRoot\activate-dgpu.ps1"
+    . "$PSScriptRoot\activate-dgpu.ps1" -HipSdkRoot $HipSdkRoot
     $ver = (hipconfig --version 2>&1 | Out-String).Trim()
     $rcm = (hipconfig --rocmpath 2>&1 | Out-String).Trim()
     "  hipconfig --version:  $ver"  | Write-Host
@@ -88,7 +92,7 @@ if ($env:DETECT_HIP_SDK -and (Test-Path $env:DETECT_HIP_SDK)) {
         "=== 3. dGPU end-to-end compile + run (vector_add) ===" | Write-Host
         $arch = $env:DETECT_DGPU_ARCH
         try {
-            . "$PSScriptRoot\dgpu-build-template.ps1"
+            . "$PSScriptRoot\dgpu-build-template.ps1" -HipSdkRoot $HipSdkRoot
             $compileRan = $true
         } catch {
             $dgpuTestOK = $false
@@ -109,7 +113,7 @@ if ($env:DETECT_HIP_SDK -and (Test-Path $env:DETECT_HIP_SDK)) {
         "" | Write-Host
         "=== 4. dGPU transport diagnostic (auto) ===" | Write-Host
         "  reason: $dgpuReason" | Write-Host
-        & "$PSScriptRoot\diagnose-connection.ps1"
+        & "$PSScriptRoot\diagnose-connection.ps1" -HipSdkRoot $HipSdkRoot
     }
 } else {
     "  [!] HIP SDK not installed; dGPU side skipped." | Write-Host -ForegroundColor Yellow

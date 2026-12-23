@@ -2,13 +2,41 @@ BeforeAll {
     $RepoRoot = Split-Path -Parent $PSScriptRoot
     $ActivatePath = Join-Path $RepoRoot 'activate-dgpu.ps1'
     $PeerVramPath = Join-Path $RepoRoot 'test-peer-vram.ps1'
+    $ValidatePath = Join-Path $RepoRoot 'validate.ps1'
+    $ResolverScripts = @(
+        'activate-dgpu.ps1',
+        'detect-hardware.ps1',
+        'diagnose-connection.ps1'
+    )
+    $RequiredHipSdkExecutables = @(
+        'bin\hipconfig.exe',
+        'bin\hipInfo.exe',
+        'bin\clang.exe',
+        'bin\lld-link.exe'
+    )
+
+    function New-FakeHipSdkRoot {
+        param(
+            [Parameter(Mandatory)][string]$Path,
+            [string[]]$MissingExecutables = @()
+        )
+
+        New-Item (Join-Path $Path 'bin') -ItemType Directory -Force | Out-Null
+        foreach ($relativePath in $RequiredHipSdkExecutables) {
+            if ($relativePath -notin $MissingExecutables) {
+                Set-Content (Join-Path $Path $relativePath) ''
+            }
+        }
+        return $Path
+    }
 
     function Invoke-Resolver {
         param(
             [string]$PreferredRoot = '',
-            [Parameter(Mandatory)][string]$InstallRoot
+            [Parameter(Mandatory)][string]$InstallRoot,
+            [Parameter(Mandatory)][string]$ScriptName
         )
-        $text = Get-Content $ActivatePath -Raw
+        $text = Get-Content (Join-Path $RepoRoot $ScriptName) -Raw
         $m = [regex]::Match($text, '(?s)function\s+Resolve-HipSdkRoot\s*\{')
         $m.Success | Should -BeTrue
         $depth = 0
@@ -53,45 +81,87 @@ BeforeAll {
 }
 
 Describe 'Resolve-HipSdkRoot' {
-    It 'selects the highest installed HIP version' {
-        $installRoot = Join-Path $TestDrive 'rank'
-        foreach ($v in @('7.1', '7.2', '10.0', '1.2.3.4.5')) {
-            New-Item (Join-Path $installRoot "$v\bin") -ItemType Directory -Force |
-                Out-Null
-            Set-Content (Join-Path $installRoot "$v\bin\hipconfig.exe") ''
+    It 'selects the highest complete installed root in every resolver' {
+        foreach ($script in $ResolverScripts) {
+            $case = [IO.Path]::GetFileNameWithoutExtension($script)
+            $installRoot = Join-Path $TestDrive "rank-$case"
+            New-FakeHipSdkRoot -Path (Join-Path $installRoot '7.1') | Out-Null
+            New-FakeHipSdkRoot -Path (Join-Path $installRoot '7.2') | Out-Null
+            New-FakeHipSdkRoot `
+                -Path (Join-Path $installRoot '10.0') `
+                -MissingExecutables @('bin\lld-link.exe') | Out-Null
+            New-FakeHipSdkRoot -Path (Join-Path $installRoot '1.2.3.4.5') | Out-Null
+
+            Invoke-Resolver `
+                -ScriptName $script `
+                -InstallRoot $installRoot |
+                Should -Be (Join-Path $installRoot '7.2')
         }
-        Invoke-Resolver -InstallRoot $installRoot |
-            Should -Be (Join-Path $installRoot '10.0')
     }
 
-    It 'accepts an explicit valid rollback root' {
-        $installRoot = Join-Path $TestDrive 'override'
-        $fallback = Join-Path $installRoot '7.1'
-        foreach ($v in @('7.1', '7.2')) {
-            New-Item (Join-Path $installRoot "$v\bin") -ItemType Directory -Force |
-                Out-Null
-            Set-Content (Join-Path $installRoot "$v\bin\hipconfig.exe") ''
+    It 'accepts an explicit complete rollback root in every resolver' {
+        foreach ($script in $ResolverScripts) {
+            $case = [IO.Path]::GetFileNameWithoutExtension($script)
+            $installRoot = Join-Path $TestDrive "override-$case"
+            $fallback = New-FakeHipSdkRoot -Path (Join-Path $installRoot '7.1')
+            New-FakeHipSdkRoot -Path (Join-Path $installRoot '7.2') | Out-Null
+
+            Invoke-Resolver `
+                -ScriptName $script `
+                -PreferredRoot $fallback `
+                -InstallRoot $installRoot |
+                Should -Be $fallback
         }
-        Invoke-Resolver -PreferredRoot $fallback -InstallRoot $installRoot |
-            Should -Be $fallback
     }
 
-    It 'rejects an invalid preferred root instead of silently using PATH' {
-        $installRoot = Join-Path $TestDrive 'invalid-override'
-        New-Item (Join-Path $installRoot '7.2\bin') -ItemType Directory -Force |
-            Out-Null
-        Set-Content (Join-Path $installRoot '7.2\bin\hipconfig.exe') ''
-        { Invoke-Resolver -PreferredRoot (Join-Path $installRoot 'missing') `
-            -InstallRoot $installRoot } |
-            Should -Throw '*HIP SDK override is invalid*'
+    It 'rejects an explicit override missing any required executable in every resolver' {
+        foreach ($script in $ResolverScripts) {
+            foreach ($missing in $RequiredHipSdkExecutables) {
+                $case = [IO.Path]::GetFileNameWithoutExtension($script)
+                $missingName = [IO.Path]::GetFileNameWithoutExtension($missing)
+                $installRoot = Join-Path $TestDrive "partial-$case-$missingName"
+                $partial = New-FakeHipSdkRoot `
+                    -Path (Join-Path $installRoot '7.1') `
+                    -MissingExecutables @($missing)
+                New-FakeHipSdkRoot -Path (Join-Path $installRoot '7.2') | Out-Null
+
+                {
+                    Invoke-Resolver `
+                        -ScriptName $script `
+                        -PreferredRoot $partial `
+                        -InstallRoot $installRoot
+                } | Should -Throw '*HIP SDK override is invalid*'
+            }
+        }
     }
 
-    It 'requires hipconfig.exe to be a file' {
-        $installRoot = Join-Path $TestDrive 'directory-executable'
-        New-Item (Join-Path $installRoot '7.2\bin\hipconfig.exe') `
-            -ItemType Directory -Force | Out-Null
-        { Invoke-Resolver -InstallRoot $installRoot } |
-            Should -Throw '*HIP SDK not found*'
+    It 'rejects a missing preferred root instead of falling back in every resolver' {
+        foreach ($script in $ResolverScripts) {
+            $case = [IO.Path]::GetFileNameWithoutExtension($script)
+            $installRoot = Join-Path $TestDrive "invalid-override-$case"
+            New-FakeHipSdkRoot -Path (Join-Path $installRoot '7.2') | Out-Null
+
+            {
+                Invoke-Resolver `
+                    -ScriptName $script `
+                    -PreferredRoot (Join-Path $installRoot 'missing') `
+                    -InstallRoot $installRoot
+            } | Should -Throw '*HIP SDK override is invalid*'
+        }
+    }
+
+    It 'requires hipconfig.exe to be a file in every resolver' {
+        foreach ($script in $ResolverScripts) {
+            $case = [IO.Path]::GetFileNameWithoutExtension($script)
+            $installRoot = Join-Path $TestDrive "directory-executable-$case"
+            $root = New-FakeHipSdkRoot -Path (Join-Path $installRoot '7.2')
+            Remove-Item (Join-Path $root 'bin\hipconfig.exe')
+            New-Item (Join-Path $root 'bin\hipconfig.exe') `
+                -ItemType Directory -Force | Out-Null
+
+            { Invoke-Resolver -ScriptName $script -InstallRoot $installRoot } |
+                Should -Throw '*HIP SDK not found*'
+        }
     }
 }
 
@@ -114,6 +184,47 @@ Describe 'HIP SDK wiring' {
         $expected = 'Join-Path $env:HIP_PATH ''bin\clang.exe'''
         $text | Should -Match ([regex]::Escape($expected))
         $text | Should -Not -Match 'C:\\Program Files\\AMD\\ROCm\\7\.1\\bin\\clang\.exe'
+    }
+
+    It 'passes the diagnostic override into root resolution in every resolver script' {
+        foreach ($name in $ResolverScripts) {
+            $text = Get-Content (Join-Path $RepoRoot $name) -Raw
+            $text | Should -Match '\[string\]\$HipSdkRoot'
+            $text | Should -Match 'Resolve-HipSdkRoot\s+-PreferredRoot\s+\$HipSdkRoot'
+            $text | Should -Not -Match 'Resolve-HipSdkRoot\s+-Executable'
+        }
+    }
+
+    It 'peer validation forwards the same override to detection and activation' {
+        $text = Get-Content $PeerVramPath -Raw
+        foreach ($name in @('detect-hardware.ps1', 'activate-dgpu.ps1')) {
+            $expected = ". `"`$PSScriptRoot\$name`" -HipSdkRoot `$HipSdkRoot"
+            $text | Should -Match ([regex]::Escape($expected))
+        }
+    }
+
+    It 'full validation forwards the same override to every HIP SDK consumer' {
+        $text = Get-Content $ValidatePath -Raw
+        $text | Should -Match '\[string\]\$HipSdkRoot'
+        foreach ($name in @(
+            'detect-hardware.ps1',
+            'activate-dgpu.ps1',
+            'dgpu-build-template.ps1',
+            'diagnose-connection.ps1'
+        )) {
+            $expected = "-HipSdkRoot `$HipSdkRoot"
+            $invocation = [regex]::Match($text, [regex]::Escape("$name`"") + '.*')
+            $invocation.Success | Should -BeTrue
+            $invocation.Value | Should -Match ([regex]::Escape($expected))
+        }
+    }
+
+    It 'does not advertise stale PATH or venv discovery fallbacks' {
+        $detect = Get-Content (Join-Path $RepoRoot 'detect-hardware.ps1') -Raw
+        $diagnose = Get-Content (Join-Path $RepoRoot 'diagnose-connection.ps1') -Raw
+        $detect | Should -Not -Match 'Install HIP SDK or a TheRock venv to enumerate'
+        $diagnose | Should -Not -Match 'not installed or not on PATH'
+        $diagnose | Should -Not -Match 'use the iGPU venv python -m rocm_sdk test'
     }
 }
 
@@ -159,8 +270,7 @@ Describe 'dGPU activation environment stack' {
         $root71 = Join-Path $TestDrive 'nested\7.1'
         $root72 = Join-Path $TestDrive 'nested\7.2'
         foreach ($root in @($root71, $root72)) {
-            New-Item (Join-Path $root 'bin') -ItemType Directory -Force | Out-Null
-            Set-Content (Join-Path $root 'bin\hipconfig.exe') ''
+            New-FakeHipSdkRoot -Path $root | Out-Null
         }
 
         $oldHipPath = $env:HIP_PATH

@@ -32,16 +32,30 @@
 # reads. Remediation is the user's call. The output is a single screenshot-
 # friendly verdict table.
 
+param(
+    [string]$HipSdkRoot
+)
+
 function Resolve-HipSdkRoot {
     param(
         [string]$PreferredRoot,
-        [string]$InstallRoot = 'C:\Program Files\AMD\ROCm',
-        [string]$Executable = 'bin\hipconfig.exe'
+        [string]$InstallRoot = 'C:\Program Files\AMD\ROCm'
+    )
+
+    $requiredExecutables = @(
+        'bin\hipconfig.exe',
+        'bin\hipInfo.exe',
+        'bin\clang.exe',
+        'bin\lld-link.exe'
     )
 
     if ($PreferredRoot) {
         $resolved = [IO.Path]::GetFullPath($PreferredRoot)
-        if (-not (Test-Path (Join-Path $resolved $Executable) -PathType Leaf)) {
+        $missing = @(
+            $requiredExecutables |
+                Where-Object { -not (Test-Path (Join-Path $resolved $_) -PathType Leaf) }
+        )
+        if ($missing.Count -ne 0) {
             throw "HIP SDK override is invalid: $resolved"
         }
         return $resolved
@@ -68,11 +82,15 @@ function Resolve-HipSdkRoot {
     }
 
     foreach ($root in @($roots) + @($resolvedInstallRoot)) {
-        if ($root -and (Test-Path (Join-Path $root $Executable) -PathType Leaf)) {
+        $missing = @(
+            $requiredExecutables |
+                Where-Object { -not (Test-Path (Join-Path $root $_) -PathType Leaf) }
+        )
+        if ($root -and $missing.Count -eq 0) {
             return $root
         }
     }
-    throw "HIP SDK not found. Install HIP SDK 7.2.0 or pass -HipSdkRoot."
+    throw "Complete HIP SDK not found. Install HIP SDK 7.2.0 or pass -HipSdkRoot."
 }
 
 $ErrorActionPreference = 'Continue'
@@ -369,9 +387,10 @@ if ($venvShadow) {
 $hipInfo = $null
 $hipSdk  = $null
 try {
-    $hipSdk = Resolve-HipSdkRoot -Executable 'bin\hipInfo.exe'
+    $hipSdk = Resolve-HipSdkRoot -PreferredRoot $HipSdkRoot
     $hipInfo = Join-Path $hipSdk 'bin\hipInfo.exe'
 } catch {
+    if ($HipSdkRoot) { throw }
     $hipEvidence = $_.Exception.Message
 }
 
@@ -391,9 +410,9 @@ if ($hipInfo -and (Test-Path $hipInfo)) {
         $hipEvidence = "$($deviceMatches.Count) device(s) visible to ROCm"
     }
 } else {
-    "  [!] No hipInfo found; HIP SDK not installed or not on PATH."
+    "  [!] No complete HIP SDK root was found for hipInfo."
     $hipStatus   = 'WARN'
-    $hipEvidence = 'No hipInfo binary (install HIP SDK or use the iGPU venv python -m rocm_sdk test for runtime smoke)'
+    $hipEvidence = 'No complete HIP SDK binary set (install HIP SDK or pass -HipSdkRoot)'
 }
 Add-Verdict -Layer '5. HIP runtime / venv' -Status $hipStatus -Evidence $hipEvidence
 
