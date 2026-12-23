@@ -17,15 +17,28 @@
 # deactivate-dgpu.ps1
 # Restore the env vars that activate-dgpu.ps1 snapshotted.
 
-if (-not $global:DGPU_ENV_SNAPSHOT) {
-    Write-Warning "No DGPU_ENV_SNAPSHOT found; nothing to restore."
+if ($global:DGPU_ENV_STACK -and $global:DGPU_ENV_STACK.Count -gt 0) {
+    $snapshot = $global:DGPU_ENV_STACK.Pop()
+} else {
+    $snapshot = $global:DGPU_ENV_SNAPSHOT
+}
+
+if (-not $snapshot) {
+    Write-Warning "No DGPU environment snapshot found; nothing to restore."
     return
 }
 
-$env:HIP_PATH  = $global:DGPU_ENV_SNAPSHOT.HIP_PATH
-$env:ROCM_PATH = $global:DGPU_ENV_SNAPSHOT.ROCM_PATH
-$env:PATH      = $global:DGPU_ENV_SNAPSHOT.PATH
-Remove-Variable DGPU_ENV_SNAPSHOT -Scope Global -ErrorAction SilentlyContinue
+$env:HIP_PATH            = $snapshot.HIP_PATH
+$env:ROCM_PATH           = $snapshot.ROCM_PATH
+$env:HIP_VISIBLE_DEVICES = $snapshot.HIP_VISIBLE_DEVICES
+$env:PATH                = $snapshot.PATH
+
+if ($global:DGPU_ENV_STACK -and $global:DGPU_ENV_STACK.Count -gt 0) {
+    $global:DGPU_ENV_SNAPSHOT = $global:DGPU_ENV_STACK.Peek()
+} else {
+    Remove-Variable DGPU_ENV_SNAPSHOT -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable DGPU_ENV_STACK -Scope Global -ErrorAction SilentlyContinue
+}
 
 "=== dGPU environment restored ==="                          | Write-Host -ForegroundColor Yellow
 "  HIP_PATH  = $env:HIP_PATH"                                | Write-Host

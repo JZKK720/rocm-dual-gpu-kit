@@ -127,3 +127,44 @@ Describe 'Current release metadata' {
         $agents | Should -Match 'Ollama.*bundled|bundled.*Ollama'
     }
 }
+
+Describe 'dGPU activation environment stack' {
+    It 'restores each nested activation in LIFO order' {
+        $root71 = Join-Path $TestDrive 'nested\7.1'
+        $root72 = Join-Path $TestDrive 'nested\7.2'
+        foreach ($root in @($root71, $root72)) {
+            New-Item (Join-Path $root 'bin') -ItemType Directory -Force | Out-Null
+            Set-Content (Join-Path $root 'bin\hipconfig.exe') ''
+        }
+
+        $oldHipPath = $env:HIP_PATH
+        $oldRocmPath = $env:ROCM_PATH
+        $oldVisibleDevices = $env:HIP_VISIBLE_DEVICES
+        $oldPath = $env:PATH
+        try {
+            $env:HIP_PATH = 'C:\original-hip'
+            $env:ROCM_PATH = 'C:\original-rocm'
+            $env:HIP_VISIBLE_DEVICES = 'original-visible'
+            $env:PATH = 'C:\original-path'
+            Remove-Variable DGPU_ENV_SNAPSHOT -Scope Global -ErrorAction SilentlyContinue
+            Remove-Variable DGPU_ENV_STACK -Scope Global -ErrorAction SilentlyContinue
+
+            . $ActivatePath -HipSdkRoot $root71
+            . $ActivatePath -HipSdkRoot $root72
+            . (Join-Path $RepoRoot 'deactivate-dgpu.ps1')
+            $env:HIP_PATH | Should -Be $root71
+            . (Join-Path $RepoRoot 'deactivate-dgpu.ps1')
+            $env:HIP_PATH | Should -Be 'C:\original-hip'
+            $env:ROCM_PATH | Should -Be 'C:\original-rocm'
+            $env:HIP_VISIBLE_DEVICES | Should -Be 'original-visible'
+            $env:PATH | Should -Be 'C:\original-path'
+        } finally {
+            $env:HIP_PATH = $oldHipPath
+            $env:ROCM_PATH = $oldRocmPath
+            $env:HIP_VISIBLE_DEVICES = $oldVisibleDevices
+            $env:PATH = $oldPath
+            Remove-Variable DGPU_ENV_SNAPSHOT -Scope Global -ErrorAction SilentlyContinue
+            Remove-Variable DGPU_ENV_STACK -Scope Global -ErrorAction SilentlyContinue
+        }
+    }
+}

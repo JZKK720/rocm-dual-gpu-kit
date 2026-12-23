@@ -135,8 +135,8 @@ static void test_staging_copy() {
     // hipHostMalloc gives a host-accessible pinned buffer.
     hipError_t pinErr = hipHostMalloc((void**)&pinned, N * sizeof(int), hipHostMallocDefault);
     if (pinErr != hipSuccess) {
-        printf("  [!] hipHostMalloc failed (%d); falling back to hipMallocHost\n", (int)pinErr);
-        HIP_CHECK(hipMallocHost((void**)&pinned, N * sizeof(int)));
+        printf("  [!] hipHostMalloc default failed (%d); retrying portable\n", (int)pinErr);
+        HIP_CHECK(hipHostMalloc((void**)&pinned, N * sizeof(int), hipHostMallocPortable));
     }
 
     // Fill d1_buf with the pattern.

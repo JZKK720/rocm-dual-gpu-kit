@@ -79,11 +79,17 @@ function Resolve-HipSdkRoot {
 $hipSdk = Resolve-HipSdkRoot -PreferredRoot $HipSdkRoot
 
 # Snapshot
-$global:DGPU_ENV_SNAPSHOT = @{
-    HIP_PATH  = $env:HIP_PATH
-    ROCM_PATH = $env:ROCM_PATH
-    PATH      = $env:PATH
+$snapshot = @{
+    HIP_PATH            = $env:HIP_PATH
+    ROCM_PATH           = $env:ROCM_PATH
+    HIP_VISIBLE_DEVICES = $env:HIP_VISIBLE_DEVICES
+    PATH                = $env:PATH
 }
+if (-not $global:DGPU_ENV_STACK) {
+    $global:DGPU_ENV_STACK = [System.Collections.Stack]::new()
+}
+$global:DGPU_ENV_STACK.Push($snapshot)
+$global:DGPU_ENV_SNAPSHOT = $snapshot
 
 # Clear iGPU venv interference, point to HIP SDK
 $env:HIP_PATH  = $hipSdk
