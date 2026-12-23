@@ -15,17 +15,36 @@
 # limitations under the License.
 # =============================================================================
 # test-peer-vram.ps1
-# Compile and run peer_vram_test.cpp to reproduce the non-peers VRAM copy
-# failure and verify the host-memory staging workaround.
+# Compile and run peer_vram_test.cpp to verify peer copy and the explicit
+# host-memory staging path on non-peer devices.
 #
 # Usage:
 #   .\test-peer-vram.ps1
+#   .\test-peer-vram.ps1 -HipSdkRoot 'C:\Program Files\AMD\ROCm\7.1'
 #
 # Expected verdict lines in stdout:
-#   PEER COPY: FAIL (expected)      <- non-peers, hipMemcpyPeer fails
+#   PEER COPY: PASS (transparent host staging by HIP runtime)
 #   STAGING COPY: PASS              <- dGPU -> host pinned -> iGPU works
 #
-# Exit code 0 if STAGING COPY: PASS, non-zero otherwise.
+# Exit 0 only if the executable succeeds and both verdict lines say PASS.
+
+param(
+    [string]$HipSdkRoot
+)
+
+function Test-PeerVramVerdicts {
+    param(
+        [int]$RunExit,
+        [string]$PeerLine,
+        [string]$StagingLine
+    )
+
+    return (
+        $RunExit -eq 0 -and
+        $PeerLine -match '^PEER COPY:\s+PASS(?:\s|\(|$)' -and
+        $StagingLine -match '^STAGING COPY:\s+PASS(?:\s|$)'
+    )
+}
 
 $ErrorActionPreference = 'Stop'
 
@@ -35,7 +54,7 @@ $arch = $env:DETECT_DGPU_ARCH
 if (-not $arch) { throw "DETECT_DGPU_ARCH not set. Run detect-hardware.ps1 first." }
 
 # 2. Activate the dGPU HIP SDK env (clears HIP_PATH shadowing per invariant #3).
-. "$PSScriptRoot\activate-dgpu.ps1"
+. "$PSScriptRoot\activate-dgpu.ps1" -HipSdkRoot $HipSdkRoot
 
 # 3. Resolve source + output paths.
 $SRC = Join-Path $PSScriptRoot 'peer_vram_test.cpp'
@@ -121,11 +140,14 @@ $stagingLine = ($output -split "`n" | Where-Object { $_ -match '^STAGING COPY:' 
 # 9. Deactivate dGPU env.
 . "$PSScriptRoot\deactivate-dgpu.ps1"
 
-# 10. Exit 0 only if staging passed.
-if ($stagingLine -match 'PASS') {
-    "  overall: PASS (staging workaround works)" | Write-Host -ForegroundColor Green
+# 10. Exit 0 only if the run and both verdicts passed.
+if (Test-PeerVramVerdicts `
+        -RunExit $runExit `
+        -PeerLine $peerLine `
+        -StagingLine $stagingLine) {
+    "  overall: PASS (peer and staging copies work)" | Write-Host -ForegroundColor Green
     exit 0
 } else {
-    "  overall: FAIL (staging workaround did not pass)" | Write-Host -ForegroundColor Red
+    "  overall: FAIL (run, peer verdict, or staging verdict did not pass)" | Write-Host -ForegroundColor Red
     exit 1
 }

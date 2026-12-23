@@ -1,6 +1,7 @@
 BeforeAll {
     $RepoRoot = Split-Path -Parent $PSScriptRoot
     $ActivatePath = Join-Path $RepoRoot 'activate-dgpu.ps1'
+    $PeerVramPath = Join-Path $RepoRoot 'test-peer-vram.ps1'
 
     function Invoke-Resolver {
         param(
@@ -23,6 +24,31 @@ BeforeAll {
         return Resolve-HipSdkRoot `
             -PreferredRoot $PreferredRoot `
             -InstallRoot $InstallRoot
+    }
+
+    function Invoke-PeerVramVerdict {
+        param(
+            [int]$RunExit,
+            [string]$PeerLine,
+            [string]$StagingLine
+        )
+        $text = Get-Content $PeerVramPath -Raw
+        $m = [regex]::Match($text, '(?s)function\s+Test-PeerVramVerdicts\s*\{')
+        $m.Success | Should -BeTrue
+        $depth = 0
+        for ($i = $m.Index + $m.Length - 1; $i -lt $text.Length; $i++) {
+            if ($text[$i] -eq '{') { $depth++ }
+            elseif ($text[$i] -eq '}') {
+                $depth--
+                if ($depth -eq 0) { break }
+            }
+        }
+        $fnText = $text.Substring($m.Index, $i - $m.Index + 1)
+        . ([scriptblock]::Create($fnText))
+        return Test-PeerVramVerdicts `
+            -RunExit $RunExit `
+            -PeerLine $PeerLine `
+            -StagingLine $StagingLine
     }
 }
 
@@ -150,11 +176,15 @@ Describe 'dGPU activation environment stack' {
             Remove-Variable DGPU_ENV_STACK -Scope Global -ErrorAction SilentlyContinue
 
             . $ActivatePath -HipSdkRoot $root71
+            $outerRocmPath = $env:ROCM_PATH
+            $outerPath = $env:PATH
             $env:HIP_VISIBLE_DEVICES = 'outer-visible'
             . $ActivatePath -HipSdkRoot $root72
             . (Join-Path $RepoRoot 'deactivate-dgpu.ps1')
             $env:HIP_PATH | Should -Be $root71
+            $env:ROCM_PATH | Should -Be $outerRocmPath
             $env:HIP_VISIBLE_DEVICES | Should -Be 'outer-visible'
+            $env:PATH | Should -Be $outerPath
             . (Join-Path $RepoRoot 'deactivate-dgpu.ps1')
             $env:HIP_PATH | Should -Be 'C:\original-hip'
             $env:ROCM_PATH | Should -Be 'C:\original-rocm'
@@ -167,6 +197,25 @@ Describe 'dGPU activation environment stack' {
             $env:PATH = $oldPath
             Remove-Variable DGPU_ENV_SNAPSHOT -Scope Global -ErrorAction SilentlyContinue
             Remove-Variable DGPU_ENV_STACK -Scope Global -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Describe 'peer VRAM runner verdicts' {
+    It 'requires a successful run plus both PASS verdicts' {
+        $cases = @(
+            @{ RunExit = 0; Peer = 'PEER COPY: PASS (transparent host staging by HIP runtime)'; Staging = 'STAGING COPY: PASS'; Expected = $true }
+            @{ RunExit = 1; Peer = 'PEER COPY: PASS'; Staging = 'STAGING COPY: PASS'; Expected = $false }
+            @{ RunExit = 0; Peer = 'PEER COPY: FAIL'; Staging = 'STAGING COPY: PASS'; Expected = $false }
+            @{ RunExit = 0; Peer = 'PEER COPY: PASS'; Staging = 'STAGING COPY: FAIL'; Expected = $false }
+        )
+
+        foreach ($case in $cases) {
+            $actual = Invoke-PeerVramVerdict `
+                -RunExit $case.RunExit `
+                -PeerLine $case.Peer `
+                -StagingLine $case.Staging
+            $actual | Should -Be $case.Expected
         }
     }
 }

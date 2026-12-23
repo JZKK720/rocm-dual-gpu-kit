@@ -15,8 +15,8 @@
 // limitations under the License.
 // =============================================================================
 // peer_vram_test.cpp
-// Reproduce the non-peers VRAM copy failure and demonstrate the host-memory
-// staging workaround on an AMD dual-GPU box (iGPU + dGPU marked non-peers).
+// Verify both HIP runtime peer-copy behavior and explicit host-memory staging
+// on an AMD dual-GPU box (iGPU + dGPU marked non-peers).
 //
 // Build (via test-peer-vram.ps1):
 //   clang.exe --driver-mode=g++ --hip-link --offload-arch=gfx1100 ...
@@ -24,7 +24,7 @@
 //   HIP_VISIBLE_DEVICES=0,1 peer_vram_test.exe
 //
 // Expected output verdict lines (grepped by the runner):
-//   PEER COPY: FAIL (expected)      <- non-peers, hipMemcpyPeer fails
+//   PEER COPY: PASS                 <- transparent host staging is accepted
 //   STAGING COPY: PASS              <- dGPU -> host pinned -> iGPU works
 
 #include <hip/hip_runtime.h>
@@ -64,50 +64,83 @@ static void print_devices() {
     }
 }
 
-static void test_peer_copy() {
+static bool test_peer_copy() {
     int canAccess01 = 0, canAccess10 = 0;
     hipError_t e01 = hipDeviceCanAccessPeer(&canAccess01, 0, 1);
     hipError_t e10 = hipDeviceCanAccessPeer(&canAccess10, 1, 0);
     printf("  hipDeviceCanAccessPeer(0->1): %d (err=%d)\n", canAccess01, (int)e01);
     printf("  hipDeviceCanAccessPeer(1->0): %d (err=%d)\n", canAccess10, (int)e10);
 
-    // Allocate small buffers on each device.
     int* d0_buf = nullptr;   // iGPU
     int* d1_buf = nullptr;   // dGPU
-    HIP_CHECK(hipSetDevice(0));
-    HIP_CHECK(hipMalloc(&d0_buf, N * sizeof(int)));
-    HIP_CHECK(hipSetDevice(1));
-    HIP_CHECK(hipMalloc(&d1_buf, N * sizeof(int)));
+    int* host_fill = nullptr;
+    int* verify = nullptr;
+    hipError_t enableErr = hipErrorUnknown;
+    hipError_t copyErr = hipErrorUnknown;
+    bool peerDataOk = false;
+    bool passed = false;
 
-    // Fill d1_buf with the pattern via a host staging fill.
-    int* host_fill = (int*)malloc(N * sizeof(int));
+    if (hipSetDevice(0) != hipSuccess ||
+        hipMalloc(&d0_buf, N * sizeof(int)) != hipSuccess ||
+        hipSetDevice(1) != hipSuccess ||
+        hipMalloc(&d1_buf, N * sizeof(int)) != hipSuccess) {
+        fprintf(stderr, "  [hip] peer-copy buffer allocation failed\n");
+        goto peer_done;
+    }
+
+    host_fill = (int*)malloc(N * sizeof(int));
+    if (host_fill == nullptr) {
+        fprintf(stderr, "  [host] peer-copy fill allocation failed\n");
+        goto peer_done;
+    }
     for (size_t i = 0; i < N; ++i) host_fill[i] = PATTERN;
-    HIP_CHECK(hipSetDevice(1));
-    HIP_CHECK(hipMemcpy(d1_buf, host_fill, N * sizeof(int), hipMemcpyHostToDevice));
+    if (hipSetDevice(1) != hipSuccess ||
+        hipMemcpy(d1_buf, host_fill, N * sizeof(int), hipMemcpyHostToDevice) != hipSuccess) {
+        fprintf(stderr, "  [hip] peer-copy fill failed\n");
+        goto peer_done;
+    }
     free(host_fill);
+    host_fill = nullptr;
 
     // Attempt peer access enable + peer copy.
-    // On non-peers, hipDeviceEnablePeerAccess fails, but hipMemcpyPeer may
-    // transparently fall back to host-memory staging (HIP SDK 7.1.0 does this).
-    hipError_t enableErr = hipDeviceEnablePeerAccess(1, 0);
+    // On non-peers, hipDeviceEnablePeerAccess fails, but hipMemcpyPeer may use
+    // transparent host-memory staging; that successful copy is a valid PASS.
+    if (hipSetDevice(0) != hipSuccess) {
+        fprintf(stderr, "  [hip] peer-copy device selection failed\n");
+        goto peer_done;
+    }
+    enableErr = hipDeviceEnablePeerAccess(1, 0);
     printf("  hipDeviceEnablePeerAccess(1,0): err=%d (%s)\n",
            (int)enableErr, hipGetErrorString(enableErr));
 
-    hipError_t copyErr = hipMemcpyPeer(d0_buf, 0, d1_buf, 1, N * sizeof(int));
+    copyErr = hipMemcpyPeer(d0_buf, 0, d1_buf, 1, N * sizeof(int));
     printf("  hipMemcpyPeer(d0<-d1): err=%d (%s)\n",
            (int)copyErr, hipGetErrorString(copyErr));
 
-    // Verify the peer copy actually delivered correct data (even if staged).
-    int* verify = (int*)malloc(N * sizeof(int));
-    HIP_CHECK(hipSetDevice(0));
-    HIP_CHECK(hipMemcpy(verify, d0_buf, N * sizeof(int), hipMemcpyDeviceToHost));
-    bool peerDataOk = true;
+    verify = (int*)malloc(N * sizeof(int));
+    if (verify == nullptr) {
+        fprintf(stderr, "  [host] peer-copy verify allocation failed\n");
+        goto peer_done;
+    }
+    if (hipSetDevice(0) != hipSuccess ||
+        hipMemcpy(verify, d0_buf, N * sizeof(int), hipMemcpyDeviceToHost) != hipSuccess) {
+        fprintf(stderr, "  [hip] peer-copy verify failed\n");
+        goto peer_done;
+    }
+    peerDataOk = true;
     for (size_t i = 0; i < N; ++i) {
         if (verify[i] != PATTERN) { peerDataOk = false; break; }
     }
-    free(verify);
 
-    if (copyErr == hipSuccess && peerDataOk) {
+    passed = copyErr == hipSuccess && peerDataOk;
+
+peer_done:
+    free(host_fill);
+    free(verify);
+    if (d0_buf != nullptr) HIP_CHECK(hipFree(d0_buf));
+    if (d1_buf != nullptr) HIP_CHECK(hipFree(d1_buf));
+
+    if (passed) {
         if (canAccess01 || canAccess10) {
             printf("PEER COPY: PASS (direct peer access)\n");
         } else {
@@ -117,51 +150,84 @@ static void test_peer_copy() {
         printf("PEER COPY: FAIL (err=%d, dataOk=%d)\n", (int)copyErr, (int)peerDataOk);
     }
 
-    HIP_CHECK(hipFree(d0_buf));
-    HIP_CHECK(hipFree(d1_buf));
+    return passed;
 }
 
-static void test_staging_copy() {
+static bool test_staging_copy() {
     // d1_buf (dGPU) -> host pinned -> d0_buf (iGPU) -> host verify
     int* d0_buf = nullptr;
     int* d1_buf = nullptr;
     int* pinned = nullptr;
+    int* verify = nullptr;
+    hipError_t pinErr = hipErrorUnknown;
+    bool pinnedAllocated = false;
+    bool ok = false;
 
-    HIP_CHECK(hipSetDevice(1));
-    HIP_CHECK(hipMalloc(&d1_buf, N * sizeof(int)));
-    HIP_CHECK(hipSetDevice(0));
-    HIP_CHECK(hipMalloc(&d0_buf, N * sizeof(int)));
+    if (hipSetDevice(1) != hipSuccess ||
+        hipMalloc(&d1_buf, N * sizeof(int)) != hipSuccess ||
+        hipSetDevice(0) != hipSuccess ||
+        hipMalloc(&d0_buf, N * sizeof(int)) != hipSuccess) {
+        fprintf(stderr, "  [hip] staging-copy buffer allocation failed\n");
+        goto staging_done;
+    }
 
     // hipHostMalloc gives a host-accessible pinned buffer.
-    hipError_t pinErr = hipHostMalloc((void**)&pinned, N * sizeof(int), hipHostMallocDefault);
+    pinErr = hipHostMalloc((void**)&pinned, N * sizeof(int), hipHostMallocDefault);
     if (pinErr != hipSuccess) {
         printf("  [!] hipHostMalloc default failed (%d); retrying portable\n", (int)pinErr);
-        HIP_CHECK(hipHostMalloc((void**)&pinned, N * sizeof(int), hipHostMallocPortable));
+        pinned = nullptr;
+        pinErr = hipHostMalloc((void**)&pinned, N * sizeof(int), hipHostMallocPortable);
     }
+    if (pinErr != hipSuccess || pinned == nullptr) {
+        fprintf(stderr, "  [hip] hipHostMalloc default and portable attempts failed\n");
+        goto staging_done;
+    }
+    pinnedAllocated = true;
 
     // Fill d1_buf with the pattern.
     for (size_t i = 0; i < N; ++i) pinned[i] = PATTERN;
-    HIP_CHECK(hipSetDevice(1));
-    HIP_CHECK(hipMemcpy(d1_buf, pinned, N * sizeof(int), hipMemcpyHostToDevice));
+    if (hipSetDevice(1) != hipSuccess ||
+        hipMemcpy(d1_buf, pinned, N * sizeof(int), hipMemcpyHostToDevice) != hipSuccess) {
+        fprintf(stderr, "  [hip] staging-copy source fill failed\n");
+        goto staging_done;
+    }
 
     // Stage 1: dGPU -> host pinned.
-    HIP_CHECK(hipSetDevice(1));
-    HIP_CHECK(hipMemcpy(pinned, d1_buf, N * sizeof(int), hipMemcpyDeviceToHost));
+    if (hipSetDevice(1) != hipSuccess ||
+        hipMemcpy(pinned, d1_buf, N * sizeof(int), hipMemcpyDeviceToHost) != hipSuccess) {
+        fprintf(stderr, "  [hip] staging-copy device-to-host failed\n");
+        goto staging_done;
+    }
 
     // Stage 2: host pinned -> iGPU.
-    HIP_CHECK(hipSetDevice(0));
-    HIP_CHECK(hipMemcpy(d0_buf, pinned, N * sizeof(int), hipMemcpyHostToDevice));
+    if (hipSetDevice(0) != hipSuccess ||
+        hipMemcpy(d0_buf, pinned, N * sizeof(int), hipMemcpyHostToDevice) != hipSuccess) {
+        fprintf(stderr, "  [hip] staging-copy host-to-device failed\n");
+        goto staging_done;
+    }
 
     // Verify: read d0_buf back to a fresh host buffer.
-    int* verify = (int*)malloc(N * sizeof(int));
-    HIP_CHECK(hipSetDevice(0));
-    HIP_CHECK(hipMemcpy(verify, d0_buf, N * sizeof(int), hipMemcpyDeviceToHost));
+    verify = (int*)malloc(N * sizeof(int));
+    if (verify == nullptr) {
+        fprintf(stderr, "  [host] staging-copy verify allocation failed\n");
+        goto staging_done;
+    }
+    if (hipSetDevice(0) != hipSuccess ||
+        hipMemcpy(verify, d0_buf, N * sizeof(int), hipMemcpyDeviceToHost) != hipSuccess) {
+        fprintf(stderr, "  [hip] staging-copy verify failed\n");
+        goto staging_done;
+    }
 
-    bool ok = true;
+    ok = true;
     for (size_t i = 0; i < N; ++i) {
         if (verify[i] != PATTERN) { ok = false; break; }
     }
+
+staging_done:
     free(verify);
+    if (pinnedAllocated) HIP_CHECK(hipHostFree(pinned));
+    if (d0_buf != nullptr) HIP_CHECK(hipFree(d0_buf));
+    if (d1_buf != nullptr) HIP_CHECK(hipFree(d1_buf));
 
     if (ok) {
         printf("STAGING COPY: PASS\n");
@@ -169,13 +235,7 @@ static void test_staging_copy() {
         printf("STAGING COPY: FAIL\n");
     }
 
-    HIP_CHECK(hipFree(d0_buf));
-    HIP_CHECK(hipFree(d1_buf));
-    if (pinErr == hipSuccess) {
-        HIP_CHECK(hipHostFree(pinned));
-    } else {
-        HIP_CHECK(hipFreeHost(pinned));
-    }
+    return ok;
 }
 
 int main() {
@@ -193,12 +253,12 @@ int main() {
         return 2;
     }
 
-    printf("\n--- peer copy attempt (expected to fail on non-peers) ---\n");
-    test_peer_copy();
+    printf("\n--- peer copy attempt (transparent host staging may satisfy non-peers) ---\n");
+    bool peerPassed = test_peer_copy();
 
     printf("\n--- host-memory staging workaround (expected to pass) ---\n");
-    test_staging_copy();
+    bool stagingPassed = test_staging_copy();
 
     printf("\n=== done ===\n");
-    return 0;
+    return peerPassed && stagingPassed ? 0 : 1;
 }

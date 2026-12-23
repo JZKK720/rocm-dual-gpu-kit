@@ -174,5 +174,10 @@ rocBLAS from `lib\ollama\rocm_v7_1`; `amdhip64_7.dll` came from the
 AMD driver in `C:\Windows\System32`. Zero measured compute modules came from
 `C:\Program Files\AMD\ROCm\7.2`. The system HIP 7.2 upgrade is therefore a
 developer-toolchain upgrade, not an Ollama backend or optimization upgrade.
-Ollama remains on its vendor-signed ROCm 7.1 bundle until Ollama ships a
-different backend.
+The four Ollama-bundled compute DLLs were then checked with
+`Get-AuthenticodeSignature`: `ggml-hip.dll`, `libhipblas.dll`,
+`libhipblaslt.dll`, and `rocblas.dll` each returned `Status=Valid` with signer
+`CN=Ollama Inc.` and certificate thumbprint
+`716CD3BC8C02361431A18F56F98C72DE88066103`.
+Ollama remains on that Authenticode-validated ROCm 7.1 bundle until Ollama
+ships a different backend.
