@@ -72,12 +72,12 @@ $cache = "$VENV\cache"
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
 & $VENV\.venv\Scripts\python.exe -m pip download --no-deps --no-build-isolation `
     --index-url "$INDEX" --dest $cache `
-    rocm_bootstrap rocm-sdk-core rocm-sdk-devel rocm-sdk-libraries-<你的目标> rocm
+    rocm_bootstrap==0.1.0 rocm-sdk-core==7.13.0 rocm-sdk-devel==7.13.0 rocm-sdk-libraries-<你的目标>==7.13.0 rocm==7.13.0
 
 # 3. 从本地缓存安装（无需联网，避免找不到包的问题）
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir `
     rocm_bootstrap==0.1.0 rocm-sdk-core==7.13.0 rocm-sdk-devel==7.13.0 rocm-sdk-libraries-<你的目标>==7.13.0
-& $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm
+& $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm==7.13.0
 
 # 4. 冒烟测试
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # 7.13.0

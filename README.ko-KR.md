@@ -70,12 +70,12 @@ $cache = "$VENV\cache"
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
 & $VENV\.venv\Scripts\python.exe -m pip download --no-deps --no-build-isolation `
     --index-url "$INDEX" --dest $cache `
-    rocm_bootstrap rocm-sdk-core rocm-sdk-devel rocm-sdk-libraries-<당신의_타겟> rocm
+    rocm_bootstrap==0.1.0 rocm-sdk-core==7.13.0 rocm-sdk-devel==7.13.0 rocm-sdk-libraries-<당신의_타겟>==7.13.0 rocm==7.13.0
 
 # 3. 로컬 캐시에서 설치 (네트워크 불필요, 휠-찾기-못함 경쟁 회피)
 & $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir `
     rocm_bootstrap==0.1.0 rocm-sdk-core==7.13.0 rocm-sdk-devel==7.13.0 rocm-sdk-libraries-<당신의_타겟>==7.13.0
-& $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm
+& $VENV\.venv\Scripts\python.exe -m pip install --no-index --find-links $cache --no-build-isolation --no-cache-dir rocm==7.13.0
 
 # 4. 스모크 테스트
 & $VENV\.venv\Scripts\python.exe -m rocm_sdk version          # 7.13.0
