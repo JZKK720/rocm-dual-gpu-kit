@@ -72,15 +72,12 @@ function Invoke-PowerShellSwap {
         throw "Staged PowerShell directory not found: $StagedRoot"
     }
 
-    $movedOld = $false
-    $movedNew = $false
+    $activeExistedBefore = Test-Path -LiteralPath $ActiveRoot -ErrorAction Stop
     try {
-        if (Test-Path -LiteralPath $ActiveRoot) {
+        if ($activeExistedBefore) {
             Move-Item -LiteralPath $ActiveRoot -Destination $BackupRoot -ErrorAction Stop
-            $movedOld = $true
         }
         Move-Item -LiteralPath $StagedRoot -Destination $ActiveRoot -ErrorAction Stop
-        $movedNew = $true
         $verified = [bool](& $Verify $ActiveRoot)
         if (-not $verified) {
             throw "PowerShell verification failed after swap"
@@ -99,17 +96,21 @@ function Invoke-PowerShellSwap {
         $rollbackError = $null
 
         try {
-            $backupExists = Test-Path -LiteralPath $BackupRoot -PathType Container
+            $backupExists = Test-Path -LiteralPath $BackupRoot -ErrorAction Stop
             if ($backupExists) {
                 $restoreResult = Restore-PowerShellSwap `
                     -ActiveRoot $ActiveRoot -BackupRoot $BackupRoot
                 if (-not $restoreResult.Success) {
                     throw 'PowerShell swap rollback reported failure'
                 }
-            } elseif ($movedOld) {
-                throw "PowerShell backup is missing after failed swap: $BackupRoot"
-            } elseif ($movedNew -and (Test-Path -LiteralPath $ActiveRoot)) {
-                Remove-Item -LiteralPath $ActiveRoot -Recurse -Force -ErrorAction Stop
+            } else {
+                $activeExistsNow = Test-Path -LiteralPath $ActiveRoot -ErrorAction Stop
+                if (-not $activeExistedBefore -and $activeExistsNow) {
+                    Remove-Item -LiteralPath $ActiveRoot -Recurse -Force `
+                        -ErrorAction Stop
+                } elseif ($activeExistedBefore -and -not $activeExistsNow) {
+                    throw "PowerShell active directory and backup are missing: $ActiveRoot"
+                }
             }
             $rollbackSucceeded = $true
         } catch {

@@ -136,6 +136,59 @@ Describe 'Invoke-PowerShellSwap' {
         Test-Path $backup | Should -BeFalse
     }
 
+    It 'removes a partial staged target and restores the backup when move throws' {
+        $active = Join-Path $TestDrive 'PowerShell-partial-move\7'
+        $staged = Join-Path $TestDrive 'PowerShell-partial-move\7.7.1-staged'
+        $backup = Join-Path $TestDrive 'PowerShell-partial-move\7.6.11-backup-test'
+        New-Item $active,$staged -ItemType Directory -Force | Out-Null
+        Set-Content (Join-Path $active 'version.txt') '7.6.11'
+        Set-Content (Join-Path $staged 'version.txt') '7.7.1'
+        Mock Move-Item {
+            New-Item -Path $Destination -ItemType Directory -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $Destination 'partial-new.txt') `
+                -Value 'partial staged content'
+            throw 'simulated partial staged move failure'
+        } -ParameterFilter { $LiteralPath -eq $staged }
+
+        $result = Invoke-PowerShellSwap -ActiveRoot $active `
+            -StagedRoot $staged -BackupRoot $backup `
+            -Verify { $true }
+
+        $result.Success | Should -BeFalse
+        $result.Error | Should -Match 'simulated partial staged move failure'
+        $result.RollbackSucceeded | Should -BeTrue
+        $result.RollbackError | Should -BeNullOrEmpty
+        (Get-Content (Join-Path $active 'version.txt')) | Should -Be '7.6.11'
+        Test-Path -LiteralPath $backup | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $active 'partial-new.txt') |
+            Should -BeFalse
+    }
+
+    It 'removes a partial staged target when no active directory existed' {
+        $active = Join-Path $TestDrive 'PowerShell-new-partial-move\7'
+        $staged = Join-Path $TestDrive 'PowerShell-new-partial-move\7.7.1-staged'
+        $backup = Join-Path $TestDrive 'PowerShell-new-partial-move\7.6.11-backup-test'
+        New-Item $staged -ItemType Directory -Force | Out-Null
+        Set-Content (Join-Path $staged 'version.txt') '7.7.1'
+        Mock Move-Item {
+            New-Item -Path $Destination -ItemType Directory -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $Destination 'partial-new.txt') `
+                -Value 'partial staged content'
+            throw 'simulated initial staged move failure'
+        } -ParameterFilter { $LiteralPath -eq $staged }
+
+        $result = Invoke-PowerShellSwap -ActiveRoot $active `
+            -StagedRoot $staged -BackupRoot $backup `
+            -Verify { $true }
+
+        $result.Success | Should -BeFalse
+        $result.Error | Should -Match 'simulated initial staged move failure'
+        $result.RollbackSucceeded | Should -BeTrue
+        $result.RollbackError | Should -BeNullOrEmpty
+        Test-Path -LiteralPath $active | Should -BeFalse
+        Test-Path -LiteralPath $backup | Should -BeFalse
+    }
+
     It 'stops when moving the active directory reports an I/O error' {
         $active = Join-Path $TestDrive 'PowerShell-move-error\7'
         $staged = Join-Path $TestDrive 'PowerShell-move-error\7.7.1-staged'
