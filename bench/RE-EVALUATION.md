@@ -210,7 +210,7 @@ The production 11434 endpoint remained Ollama 0.40.25, answered after isolated
 control cleanup, and reported no test model loaded. The final-schema baseline
 artifact is preserved at:
 
-`C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-7611-hip-release-baseline\results.json`
+`C:\therock\rocm-dual-gpu-kit\bench\results\powershell-7611-hip-release-baseline\results.json`
 
 The corrected harness then ran under an official PowerShell 7.7.1 x64 ZIP copy
 whose SHA-256 matched the release and whose `pwsh.exe` Authenticode signature
@@ -232,4 +232,4 @@ healthy and unloaded, and isolated ports were cleaned after the run.
 
 The candidate artifact is preserved at:
 
-`C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-771-hip-release-gate\results.json`
+`C:\therock\rocm-dual-gpu-kit\bench\results\powershell-771-hip-release-gate\results.json`
