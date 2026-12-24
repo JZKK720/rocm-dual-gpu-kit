@@ -37,12 +37,23 @@ function Compare-BenchmarkArms {
         [Parameter(Mandatory)][decimal]$CandidateMedian,
         [decimal]$MinimumRatio = 0.95
     )
-    [decimal]$ratio = if ($ControlMedian -gt 0) { $CandidateMedian / $ControlMedian } else { 0 }
+    # PowerShell 7.7 preserves binary tails when binding doubles to decimal.
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    [decimal]$control = [decimal]::Parse(
+        ([double]$ControlMedian).ToString('R', $culture), $culture
+    )
+    [decimal]$candidate = [decimal]::Parse(
+        ([double]$CandidateMedian).ToString('R', $culture), $culture
+    )
+    [decimal]$minimumRatio = [decimal]::Parse(
+        ([double]$MinimumRatio).ToString('R', $culture), $culture
+    )
+    [decimal]$ratio = if ($control -gt 0) { $candidate / $control } else { 0 }
     return [pscustomobject]@{
-        Pass = $ratio -ge $MinimumRatio
+        Pass = $control -gt 0 -and $candidate -ge ($control * $minimumRatio)
         Ratio = [double][math]::Round($ratio, 4)
         DeltaPercent = [double][math]::Round(($ratio - 1) * 100, 2)
-        MinimumRatio = [double]$MinimumRatio
+        MinimumRatio = [double]$minimumRatio
     }
 }
 
