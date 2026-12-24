@@ -233,3 +233,53 @@ healthy and unloaded, and isolated ports were cleaned after the run.
 The candidate artifact is preserved at:
 
 `C:\therock\rocm-dual-gpu-kit\bench\results\powershell-771-hip-release-gate\results.json`
+
+## 13. 2026-12-24 Qwen4 35B device / context regression
+
+The 56.4B `qwen4:35b-a3b` Q4_K_M model exposed a separate regression from
+the small-model HIP check. At the desktop Ollama server's 262144-token
+default, the runner reported 34.07 GiB total and only 18.37 GiB on VRAM.
+That left 15.71 GiB (46.1%) off GPU, saturated about 16 host CPU threads
+during decode, and measured 42.57 tok/s for the controlled short prompt.
+
+The dGPU is the RX 7900 XTX (23.98 GiB); the 8060S iGPU is the APU's
+integrated GPU backed by shared system RAM, not a third independent compute
+device. `hipInfo` reports the two HIP devices as non-peers, and Ollama started
+Qwen with `--split-mode none`. It therefore did not combine their capacity for
+one Qwen runner.
+
+Reducing only context changed the placement:
+
+| Context | Loaded size | On VRAM | Off-GPU | Measured median |
+|---:|---:|---:|---:|---:|
+| 262144 | 34.07 GiB | 18.37 GiB | 46.1% | 42.57 tok/s |
+| 65536 | 34.47 GiB | 21.18 GiB | 38.6% | 61.57 tok/s |
+| 32768 | 20.84 GiB | 20.84 GiB | 0.0% | 99.16 tok/s |
+
+The final 32768-token model-local configuration used
+`bench/qwen4-32k.Modelfile`. It creates `qwen4:35b-a3b-32k` without copying
+the weights and leaves the original 262144-token tag available for rollback.
+
+HIP 7.1 versus 7.2 was then tested on Qwen4 itself at 32768 tokens, one
+control at a time:
+
+| Control | Median tok/s |
+|---|---:|
+| HIP 7.1 environment | 70.00 |
+| HIP 7.2 environment | 71.10 |
+
+HIP 7.2 / HIP 7.1 was **1.0156** (+1.56%), passing the 95% floor. Both
+runners loaded `ggml-hip.dll`, `libhipblas.dll`, `libhipblaslt.dll`, and
+`rocblas.dll` from Ollama's own `lib\ollama\rocm_v7_1`; neither loaded
+compute modules from the system HIP 7.1 or 7.2 SDK. System HIP 7.2 therefore
+did not cause or repair the Qwen slowdown.
+
+The exact 26 tok/s observation was not reproduced with the short controlled
+prompt, but it is consistent with the same off-GPU placement under a longer
+conversation, model contention, or thermal/load variation. The measured
+root cause is context-driven GPU eviction, not Ollama incompatibility with
+HIP 7.2.
+
+The final evidence is preserved at:
+
+`C:\therock\rocm-dual-gpu-kit\bench\results\qwen4-35b-a3b-regression\results.json`
