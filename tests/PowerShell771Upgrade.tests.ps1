@@ -258,3 +258,44 @@ Describe 'Invoke-PowerShellSwap' {
         (Get-Content (Join-Path $active 'version.txt')) | Should -Be 'broken'
     }
 }
+
+Describe 'PowerShell 7.7.1 stage manifest' {
+    BeforeAll {
+        $RepoRoot = Split-Path -Parent $PSScriptRoot
+        $StageScript = Join-Path $RepoRoot 'tools\powershell-771\stage-powershell-771.ps1'
+    }
+
+    It 'pins the official x64 ZIP URL and SHA256' {
+        Test-Path -LiteralPath $StageScript | Should -BeTrue
+        $script = Get-Content -LiteralPath $StageScript -Raw
+        $script | Should -Match 'https://github\.com/PowerShell/PowerShell/releases/download/v7\.7\.1/PowerShell-7\.7\.1-win-x64\.zip'
+        $script | Should -Match '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48'
+        $script | Should -Match 'Assert-PowerShellArchive'
+        $script | Should -Match 'Assert-MicrosoftSignature'
+    }
+
+    It 'defines stage.json with the verified source and destination' {
+        Test-Path -LiteralPath $StageScript | Should -BeTrue
+        $script = Get-Content -LiteralPath $StageScript -Raw
+        $script | Should -Match 'stage\.json'
+        $script | Should -Match 'Version\s*='
+        $script | Should -Match 'SourceUrl\s*='
+        $script | Should -Match 'Sha256\s*='
+        $script | Should -Match 'ArchivePath\s*='
+        $script | Should -Match 'StagedRoot\s*='
+        $script | Should -Match 'Created\s*='
+    }
+
+    It 'is dry-run by default and does not download without -Apply' {
+        $workRoot = Join-Path $TestDrive 'stage-work'
+        $stagedRoot = Join-Path $TestDrive 'stage-output'
+
+        $out = pwsh -NoProfile -File $StageScript `
+            -WorkRoot $workRoot -StagedRoot $stagedRoot 2>&1
+
+        $LASTEXITCODE | Should -Be 0
+        ($out | Out-String) | Should -Match 'DRY-RUN'
+        Test-Path -LiteralPath $workRoot | Should -BeFalse
+        Test-Path -LiteralPath $stagedRoot | Should -BeFalse
+    }
+}
