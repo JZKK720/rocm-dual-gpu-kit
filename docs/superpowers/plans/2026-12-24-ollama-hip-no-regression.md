@@ -42,8 +42,7 @@ HIP SDK 7.1/7.2, JSON/Markdown reporting.
 
 **Interfaces:**
 - Consumes: arrays of run objects from each arm.
-- Produces: `Get-BenchmarkSummary`, `Compare-BenchmarkArms`, and
-  `Test-OllamaHipModules`.
+- Produces: `Get-BenchmarkSummary` and `Compare-BenchmarkArms`.
 
 - [ ] **Step 1: Write failing statistical tests**
 
@@ -168,8 +167,8 @@ git commit -m "test: add Ollama HIP benchmark statistics" -m "Co-authored-by: Co
 **Interfaces:**
 - Consumes: HIP 7.1/7.2 roots, ports, installed model store, and statistics
   functions from Task 1.
-- Produces: result rows with endpoint, runner PID, GPU/model state, module
-  paths, tokens/s, and process cleanup.
+- Produces: `Test-OllamaHipModules`, result rows with endpoint, runner PID,
+  GPU/model state, module paths, tokens/s, and process cleanup.
 
 - [ ] **Step 1: Add backend-path tests**
 
