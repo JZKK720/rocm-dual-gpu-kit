@@ -51,20 +51,28 @@ function Test-OllamaHipModules {
     $compute = @($Modules | Where-Object {
         $_.ModuleName -match '^(ggml-hip|libhipblas|libhipblaslt|rocblas)\.dll$'
     })
-    $missing = @('ggml-hip.dll','libhipblas.dll','libhipblaslt.dll','rocblas.dll') |
-        Where-Object { $name = $_; -not ($compute.ModuleName -contains $name) }
+    [string[]]$missing = @(
+        @('ggml-hip.dll','libhipblas.dll','libhipblaslt.dll','rocblas.dll') |
+            Where-Object { $name = $_; -not ($compute.ModuleName -contains $name) }
+    )
     $wrong = @($compute | Where-Object { $_.FileName -notmatch '\\rocm_v7_1\\' })
     $driver = @($Modules | Where-Object { $_.ModuleName -eq 'amdhip64_7.dll' })
     $driverUnexpected = @($driver | Where-Object {
         $_.FileName -notmatch '\\Windows\\System32\\amdhip64_7\.dll$' -and
         $_.FileName -notmatch '\\Ollama\\lib\\ollama\\rocm_v7_1\\amdhip64_7\.dll$'
     })
+    [string[]]$wrongPaths = @(
+        $wrong | ForEach-Object { [string]$_.FileName }
+    )
+    [string[]]$unexpectedDriverPaths = @(
+        $driverUnexpected | ForEach-Object { [string]$_.FileName }
+    )
     return [pscustomobject]@{
         Pass = $missing.Count -eq 0 -and $wrong.Count -eq 0 -and
             $driver.Count -gt 0 -and $driverUnexpected.Count -eq 0
         Missing = $missing
-        WrongPaths = @($wrong.FileName)
-        UnexpectedDriverPaths = @($driverUnexpected.FileName)
+        WrongPaths = $wrongPaths
+        UnexpectedDriverPaths = $unexpectedDriverPaths
     }
 }
 
@@ -483,11 +491,11 @@ function Write-OllamaBenchmarkReport {
         [Parameter(Mandatory)][object]$Result,
         [Parameter(Mandatory)][string]$OutDir
     )
-    $null = New-Item -Path $OutDir -ItemType Directory -Force
+    $null = New-Item -Path $OutDir -ItemType Directory -Force -ErrorAction Stop
     $jsonPath = Join-Path $OutDir 'results.json'
     $markdownPath = Join-Path $OutDir 'summary.md'
     $Result | ConvertTo-Json -Depth 20 |
-        Set-Content -LiteralPath $jsonPath -Encoding utf8
+        Set-Content -LiteralPath $jsonPath -Encoding utf8 -ErrorAction Stop
 
     $hip71Checks = @($Result.ModuleChecks | Where-Object Arm -eq 'Hip71')
     $hip72Checks = @($Result.ModuleChecks | Where-Object Arm -eq 'Hip72')
@@ -555,7 +563,8 @@ function Write-OllamaBenchmarkReport {
         '- GPU evidence is captured from `/api/ps` as `size_vram` for every request.',
         '- Production endpoint `http://127.0.0.1:11434` was checked after control cleanup.'
     )
-    $lines -join "`r`n" | Set-Content -LiteralPath $markdownPath -Encoding utf8
+    $lines -join "`r`n" |
+        Set-Content -LiteralPath $markdownPath -Encoding utf8 -ErrorAction Stop
     return [pscustomobject]@{
         Json = $jsonPath
         Markdown = $markdownPath

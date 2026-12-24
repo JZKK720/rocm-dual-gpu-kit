@@ -41,6 +41,27 @@ BeforeAll {
         }
         return $process
     }
+
+    function New-TestBenchmarkReportResult {
+        return [pscustomobject]@{
+            PowershellVersion = '7.6.11'
+            OllamaVersion = '0.40.25'
+            Model = 'glm-ocr:q8_0'
+            Context = 2048
+            Predict = 128
+            Hip71 = [pscustomobject]@{
+                Median = 100; Mean = 99; Min = 95; Max = 103; Runs = 7
+            }
+            Hip72 = [pscustomobject]@{
+                Median = 98; Mean = 97; Min = 94; Max = 101; Runs = 7
+            }
+            Comparison = [pscustomobject]@{
+                Pass = $true; Ratio = 0.98; DeltaPercent = -2; MinimumRatio = 0.95
+            }
+            PowershellComparison = $null
+            ModuleChecks = @()
+        }
+    }
 }
 
 Describe 'Ollama HIP benchmark statistics' {
@@ -105,6 +126,18 @@ Describe 'Ollama backend path validation' {
             [pscustomobject]@{ ModuleName='amdhip64_7.dll'; FileName='C:\Windows\System32\amdhip64_7.dll' }
         )
         $result.Pass | Should -BeTrue
+        foreach ($propertyName in @(
+            'Missing', 'WrongPaths', 'UnexpectedDriverPaths'
+        )) {
+            $diagnostics = $result.$propertyName
+            ($null -eq $diagnostics) | Should -BeFalse
+            ($diagnostics -is [string[]]) | Should -BeTrue
+            $diagnostics.Count | Should -Be 0
+        }
+        $json = $result | ConvertTo-Json -Compress
+        $json | Should -Match '"Missing":\[\]'
+        $json | Should -Match '"WrongPaths":\[\]'
+        $json | Should -Match '"UnexpectedDriverPaths":\[\]'
     }
 
     It 'rejects a compute module from the system HIP SDK' {
@@ -483,6 +516,40 @@ Describe 'Ollama HIP benchmark orchestration' {
                 $markdown | Should -Match '\| HIP 7\.2 \| 7 \| 98'
                 $markdown | Should -Match 'Module paths'
                 $markdown | Should -Match 'PASS'
+            }
+
+            It 'throws when report directory creation fails' {
+                Invoke-FunctionFromScript 'Write-OllamaBenchmarkReport'
+                $out = Join-Path $TestDrive 'failed-directory'
+                Mock New-Item { Write-Error 'sentinel directory write failure' }
+                Mock Set-Content {}
+
+                {
+                    Write-OllamaBenchmarkReport `
+                        -Result (New-TestBenchmarkReportResult) -OutDir $out
+                } | Should -Throw -ExpectedMessage '*sentinel directory write failure*'
+            }
+
+            It 'throws when writing <ReportFile> fails' -TestCases @(
+                @{ ReportFile = 'results.json' }
+                @{ ReportFile = 'summary.md' }
+            ) {
+                param($ReportFile)
+
+                Invoke-FunctionFromScript 'Write-OllamaBenchmarkReport'
+                $out = Join-Path $TestDrive "failed-$ReportFile"
+                $failedPath = Join-Path $out $ReportFile
+                Mock New-Item {}
+                Mock Set-Content {
+                    if ($LiteralPath -eq $failedPath) {
+                        Write-Error 'sentinel report write failure'
+                    }
+                }
+
+                {
+                    Write-OllamaBenchmarkReport `
+                        -Result (New-TestBenchmarkReportResult) -OutDir $out
+                } | Should -Throw -ExpectedMessage '*sentinel report write failure*'
             }
 
             It 'cleans both recorded controls and verifies production after failure' {
