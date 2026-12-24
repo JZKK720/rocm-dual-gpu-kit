@@ -33,6 +33,17 @@ Describe 'Ollama HIP benchmark statistics' {
         $r.Mean | Should -Be 100
     }
 
+    It 'averages the two middle values for an even run count' {
+        Invoke-FunctionFromScript 'Get-BenchmarkSummary'
+        $r = Get-BenchmarkSummary -Runs @(
+            [pscustomobject]@{ TokensPerSec = 90 },
+            [pscustomobject]@{ TokensPerSec = 100 },
+            [pscustomobject]@{ TokensPerSec = 104 },
+            [pscustomobject]@{ TokensPerSec = 110 }
+        )
+        $r.Median | Should -Be 102
+    }
+
     It 'passes 7.2 at exactly 95 percent of 7.1' {
         Invoke-FunctionFromScript 'Compare-BenchmarkArms'
         $r = Compare-BenchmarkArms -ControlMedian 100 -CandidateMedian 95
@@ -44,5 +55,19 @@ Describe 'Ollama HIP benchmark statistics' {
         Invoke-FunctionFromScript 'Compare-BenchmarkArms'
         (Compare-BenchmarkArms -ControlMedian 100 -CandidateMedian 94.9).Pass |
             Should -BeFalse
+    }
+
+    It 'passes the exact decimal threshold of 2.09 against 2.20' {
+        Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+        $r = Compare-BenchmarkArms -ControlMedian 2.20 -CandidateMedian 2.09
+        $r.Pass | Should -BeTrue
+        $r.Ratio | Should -Be 0.95
+    }
+
+    It 'rejects 2.089 against 2.20 below the decimal threshold' {
+        Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+        $r = Compare-BenchmarkArms -ControlMedian 2.20 -CandidateMedian 2.089
+        $r.Pass | Should -BeFalse
+        $r.Ratio | Should -Be 0.9495
     }
 }

@@ -19,15 +19,15 @@ function Get-BenchmarkSummary {
 
 function Compare-BenchmarkArms {
     param(
-        [Parameter(Mandatory)][double]$ControlMedian,
-        [Parameter(Mandatory)][double]$CandidateMedian,
-        [double]$MinimumRatio = 0.95
+        [Parameter(Mandatory)][decimal]$ControlMedian,
+        [Parameter(Mandatory)][decimal]$CandidateMedian,
+        [decimal]$MinimumRatio = 0.95
     )
-    $ratio = if ($ControlMedian -gt 0) { $CandidateMedian / $ControlMedian } else { 0 }
+    [decimal]$ratio = if ($ControlMedian -gt 0) { $CandidateMedian / $ControlMedian } else { 0 }
     return [pscustomobject]@{
         Pass = $ratio -ge $MinimumRatio
-        Ratio = [math]::Round($ratio, 4)
-        DeltaPercent = [math]::Round(($ratio - 1) * 100, 2)
-        MinimumRatio = $MinimumRatio
+        Ratio = [double][math]::Round($ratio, 4)
+        DeltaPercent = [double][math]::Round(($ratio - 1) * 100, 2)
+        MinimumRatio = [double]$MinimumRatio
     }
 }
