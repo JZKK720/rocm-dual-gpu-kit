@@ -37,6 +37,85 @@ function Assert-MicrosoftSignature {
     }
 }
 
+function Assert-PowerShellExecutable {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ExpectedVersion
+    )
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "PowerShell executable not found: $Path"
+    }
+
+    $signature = Assert-MicrosoftSignature -Path $Path
+    $version = (
+        & $Path -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' |
+            Out-String
+    ).Trim()
+    if ($version -ne $ExpectedVersion) {
+        throw (
+            "Unexpected PowerShell version: $version; " +
+            "expected $ExpectedVersion"
+        )
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        Path = $Path
+        Version = $version
+        SignatureStatus = $signature.Status
+        SignerSubject = $signature.SignerSubject
+    }
+}
+
+function Test-PowerShellAdministrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    $principal.IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+}
+
+function Set-PowerShellUpgradeDirectoryAcl {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+        throw "PowerShell upgrade directory not found: $Path"
+    }
+    $directory = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "PowerShell upgrade directory is a reparse point: $Path"
+    }
+
+    $systemSid = [Security.Principal.SecurityIdentifier]::new(
+        'S-1-5-18'
+    )
+    $administratorsSid = [Security.Principal.SecurityIdentifier]::new(
+        'S-1-5-32-544'
+    )
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($administratorsSid)
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($systemSid, $administratorsSid)) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            $sid,
+            [Security.AccessControl.FileSystemRights]::FullControl,
+            (
+                [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+                [Security.AccessControl.InheritanceFlags]::ObjectInherit
+            ),
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow
+        )
+        $acl.AddAccessRule($rule)
+    }
+    if ($PSCmdlet.ShouldProcess(
+        $Path,
+        'replace the directory ACL with SYSTEM and Administrators access'
+    )) {
+        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+    }
+}
+
 function Assert-StagedPowerShell {
     param([Parameter(Mandatory)][string]$Path)
     $signature = Assert-MicrosoftSignature -Path $Path
