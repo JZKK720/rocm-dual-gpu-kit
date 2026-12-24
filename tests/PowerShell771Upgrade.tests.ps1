@@ -1,11 +1,103 @@
-BeforeAll {
-    $RepoRoot = Split-Path -Parent $PSScriptRoot
-    $Common = Join-Path $RepoRoot 'tools\powershell-771\common.ps1'
+Describe 'Assert-PowerShellArchive' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+    }
+
+    It 'returns a structured result for a matching archive hash' {
+        $archive = Join-Path $TestDrive 'PowerShell-7.7.1-win-x64.zip'
+        Set-Content -LiteralPath $archive -Value 'archive contents'
+        $expected = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+
+        $result = Assert-PowerShellArchive -ArchivePath $archive `
+            -ExpectedSha256 $expected
+
+        $result.Success | Should -BeTrue
+        $result.ArchivePath | Should -Be $archive
+        $result.ExpectedSha256 | Should -Be $expected
+        $result.ActualSha256 | Should -Be $expected
+    }
+
+    It 'throws when the archive SHA256 does not match' {
+        $archive = Join-Path $TestDrive 'PowerShell-mismatched.zip'
+        Set-Content -LiteralPath $archive -Value 'archive contents'
+        $expected = '0' * 64
+
+        {
+            Assert-PowerShellArchive -ArchivePath $archive `
+                -ExpectedSha256 $expected
+        } | Should -Throw -ExpectedMessage '*SHA256 mismatch*'
+    }
+}
+
+Describe 'Assert-MicrosoftSignature' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+    }
+
+    It 'returns a structured result for a valid Microsoft signature' {
+        $path = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $signature = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction Stop
+
+        $result = Assert-MicrosoftSignature -Path $path
+
+        $result.Success | Should -BeTrue
+        $result.Path | Should -Be $path
+        $result.Status | Should -Be ([string]$signature.Status)
+        $result.SignerSubject | Should -Be $signature.SignerCertificate.Subject
+    }
+
+    It 'throws for an unsigned file' {
+        $path = Join-Path $TestDrive 'unsigned.ps1'
+        Set-Content -LiteralPath $path -Value 'Write-Output "unsigned"'
+
+        { Assert-MicrosoftSignature -Path $path } |
+            Should -Throw -ExpectedMessage '*Authenticode validation failed*'
+    }
+
+    It 'throws for a valid signature from a non-Microsoft signer' {
+        $path = (Get-Command git.exe -ErrorAction Stop).Source
+        $signature = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction Stop
+        $signature.Status | Should -Be 'Valid'
+        $signature.SignerCertificate.Subject | Should -Not -Match 'Microsoft Corporation'
+
+        { Assert-MicrosoftSignature -Path $path } |
+            Should -Throw -ExpectedMessage '*Authenticode validation failed*'
+    }
+}
+
+Describe 'Restore-PowerShellSwap' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+    }
+
+    It 'restores the backup and returns a structured result' {
+        $active = Join-Path $TestDrive 'Restore\PowerShell\7'
+        $backup = Join-Path $TestDrive 'Restore\PowerShell\7.6.11-backup'
+        New-Item $active,$backup -ItemType Directory -Force | Out-Null
+        Set-Content (Join-Path $active 'version.txt') 'broken'
+        Set-Content (Join-Path $backup 'version.txt') '7.6.11'
+
+        $result = Restore-PowerShellSwap -ActiveRoot $active `
+            -BackupRoot $backup
+
+        $result.Success | Should -BeTrue
+        $result.ActiveRoot | Should -Be $active
+        $result.BackupRoot | Should -Be $backup
+        (Get-Content (Join-Path $active 'version.txt')) | Should -Be '7.6.11'
+        Test-Path -LiteralPath $backup | Should -BeFalse
+    }
 }
 
 Describe 'Invoke-PowerShellSwap' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+    }
+
     It 'moves the old directory aside and the staged directory into place' {
-        . $Common
         $active = Join-Path $TestDrive 'PowerShell\7'
         $staged = Join-Path $TestDrive 'PowerShell\7.7.1-staged'
         $backup = Join-Path $TestDrive 'PowerShell\7.6.11-backup-test'
@@ -19,12 +111,13 @@ Describe 'Invoke-PowerShellSwap' {
             -Verify { param($root) (Get-Content (Join-Path $root 'version.txt')) -eq '7.7.1' }
 
         $result.Success | Should -BeTrue
+        $result.ActiveRoot | Should -Be $active
+        $result.BackupRoot | Should -Be $backup
         (Get-Content (Join-Path $active 'version.txt')) | Should -Be '7.7.1'
         (Get-Content (Join-Path $backup 'version.txt')) | Should -Be '7.6.11'
     }
 
     It 'restores the backup when the new version verifier fails' {
-        . $Common
         $active = Join-Path $TestDrive 'PowerShell-fail\7'
         $staged = Join-Path $TestDrive 'PowerShell-fail\7.7.1-staged'
         $backup = Join-Path $TestDrive 'PowerShell-fail\7.6.11-backup-test'
@@ -37,7 +130,78 @@ Describe 'Invoke-PowerShellSwap' {
             -Verify { param($root) (Get-Content (Join-Path $root 'version.txt')) -eq '7.7.1' }
 
         $result.Success | Should -BeFalse
+        $result.RollbackSucceeded | Should -BeTrue
+        $result.RollbackError | Should -BeNullOrEmpty
         (Get-Content (Join-Path $active 'version.txt')) | Should -Be '7.6.11'
         Test-Path $backup | Should -BeFalse
+    }
+
+    It 'stops when moving the active directory reports an I/O error' {
+        $active = Join-Path $TestDrive 'PowerShell-move-error\7'
+        $staged = Join-Path $TestDrive 'PowerShell-move-error\7.7.1-staged'
+        $backup = Join-Path $TestDrive 'PowerShell-move-error\7.6.11-backup-test'
+        New-Item $active,$staged -ItemType Directory -Force | Out-Null
+        Set-Content (Join-Path $active 'version.txt') '7.6.11'
+        Set-Content (Join-Path $staged 'version.txt') '7.7.1'
+        Mock Move-Item {
+            Write-Error 'simulated active move I/O failure'
+        } -ParameterFilter { $LiteralPath -eq $active }
+
+        $result = Invoke-PowerShellSwap -ActiveRoot $active `
+            -StagedRoot $staged -BackupRoot $backup `
+            -Verify { $true }
+
+        $result.Success | Should -BeFalse
+        $result.Error | Should -Match 'simulated active move I/O failure'
+        $result.RollbackSucceeded | Should -BeTrue
+        (Get-Content (Join-Path $active 'version.txt')) | Should -Be '7.6.11'
+        Test-Path -LiteralPath $staged | Should -BeTrue
+        Test-Path -LiteralPath $backup | Should -BeFalse
+    }
+
+    It 'reports rollback failure and preserves the backup when restore move fails' {
+        $active = Join-Path $TestDrive 'PowerShell-restore-error\7'
+        $staged = Join-Path $TestDrive 'PowerShell-restore-error\7.7.1-staged'
+        $backup = Join-Path $TestDrive 'PowerShell-restore-error\7.6.11-backup-test'
+        New-Item $active,$staged -ItemType Directory -Force | Out-Null
+        Set-Content (Join-Path $active 'version.txt') '7.6.11'
+        Set-Content (Join-Path $staged 'version.txt') 'broken'
+        Mock Move-Item {
+            throw 'simulated restore move I/O failure'
+        } -ParameterFilter { $LiteralPath -eq $backup }
+
+        $result = Invoke-PowerShellSwap -ActiveRoot $active `
+            -StagedRoot $staged -BackupRoot $backup `
+            -Verify { param($root) (Get-Content (Join-Path $root 'version.txt')) -eq '7.7.1' }
+
+        $result.Success | Should -BeFalse
+        $result.Error | Should -Match 'PowerShell verification failed'
+        $result.RollbackSucceeded | Should -BeFalse
+        $result.RollbackError | Should -Match 'simulated restore move I/O failure'
+        Test-Path -LiteralPath $backup | Should -BeTrue
+        (Get-Content (Join-Path $backup 'version.txt')) | Should -Be '7.6.11'
+    }
+
+    It 'stops rollback cleanup after a non-terminating remove error' {
+        $active = Join-Path $TestDrive 'PowerShell-remove-error\7'
+        $staged = Join-Path $TestDrive 'PowerShell-remove-error\7.7.1-staged'
+        $backup = Join-Path $TestDrive 'PowerShell-remove-error\7.6.11-backup-test'
+        New-Item $active,$staged -ItemType Directory -Force | Out-Null
+        Set-Content (Join-Path $active 'version.txt') '7.6.11'
+        Set-Content (Join-Path $staged 'version.txt') 'broken'
+        Mock Remove-Item {
+            Write-Error 'simulated rollback remove I/O failure'
+        }
+
+        $result = Invoke-PowerShellSwap -ActiveRoot $active `
+            -StagedRoot $staged -BackupRoot $backup `
+            -Verify { param($root) (Get-Content (Join-Path $root 'version.txt')) -eq '7.7.1' }
+
+        $result.Success | Should -BeFalse
+        $result.RollbackSucceeded | Should -BeFalse
+        $result.RollbackError | Should -Match 'simulated rollback remove I/O failure'
+        Test-Path -LiteralPath $backup | Should -BeTrue
+        (Get-Content (Join-Path $backup 'version.txt')) | Should -Be '7.6.11'
+        (Get-Content (Join-Path $active 'version.txt')) | Should -Be 'broken'
     }
 }
