@@ -100,8 +100,6 @@ function Start-OllamaControl {
     $psi.FileName = "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe"
     $psi.Arguments = 'serve'
     $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
     Copy-OllamaEnvironment -StartInfo $psi
     $psi.Environment['OLLAMA_HOST'] = "127.0.0.1:$Port"
     $psi.Environment['OLLAMA_MODELS'] = $ModelRoot
@@ -110,7 +108,16 @@ function Start-OllamaControl {
     $psi.Environment['ROCM_PATH'] = $HipRoot
     $psi.Environment['PATH'] = "$HipRoot\bin;$HipRoot\lib;" + $env:PATH
     $process = [Diagnostics.Process]::Start($psi)
-    Wait-OllamaHealthy -Port $Port -Process $process
+    try {
+        Wait-OllamaHealthy -Port $Port -Process $process
+    } catch {
+        $healthError = $_
+        try {
+            Stop-OllamaControl -Process $process
+        } finally {
+            throw $healthError
+        }
+    }
     return [pscustomobject]@{ Process = $process; Base = "http://127.0.0.1:$Port" }
 }
 
@@ -170,13 +177,59 @@ function Get-OllamaRunnerModules {
 
 function Stop-OllamaControl {
     param([Parameter(Mandatory)][Diagnostics.Process]$Process)
-    if ($Process.HasExited) { return }
-    $childIds = @(Get-CimInstance Win32_Process |
-        Where-Object { $_.ParentProcessId -eq $Process.Id } |
-        Select-Object -ExpandProperty ProcessId)
-    foreach ($pid in $childIds) {
-        Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
+    $controlId = $Process.Id
+    $childIds = @()
+    $failures = @()
+
+    try {
+        $childIds = @(Get-CimInstance Win32_Process -ErrorAction Stop |
+            Where-Object { $_.ParentProcessId -eq $controlId } |
+            Select-Object -ExpandProperty ProcessId -Unique)
+    } catch {
+        $failures += (
+            "Failed to enumerate children of Ollama control PID " +
+            "${controlId}: $($_.Exception.Message)"
+        )
     }
-    Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
-    $Process.WaitForExit(10000) | Out-Null
+
+    foreach ($processId in $childIds) {
+        try {
+            Stop-Process -Id $processId -Force -ErrorAction Stop
+        } catch {
+            $failures += (
+                "Failed to stop Ollama child PID ${processId}: " +
+                $_.Exception.Message
+            )
+        }
+    }
+
+    $stopControl = -not $Process.HasExited
+    if ($stopControl) {
+        try {
+            Stop-Process -Id $controlId -Force -ErrorAction Stop
+        } catch {
+            $failures += (
+                "Failed to stop Ollama control PID ${controlId}: " +
+                $_.Exception.Message
+            )
+        }
+    }
+
+    foreach ($processId in $childIds) {
+        Wait-Process -Id $processId -Timeout 10 -ErrorAction SilentlyContinue
+        if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+            $failures += "Ollama child PID $processId survived cleanup"
+        }
+    }
+
+    if ($stopControl) {
+        $Process.WaitForExit(10000) | Out-Null
+        if (-not $Process.HasExited) {
+            $failures += "Ollama control PID $controlId survived cleanup"
+        }
+    }
+
+    if ($failures.Count -gt 0) {
+        throw ($failures -join '; ')
+    }
 }
