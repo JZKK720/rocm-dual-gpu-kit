@@ -224,6 +224,9 @@ function Get-PowerShellUpgradeSecurityDescriptor {
     $administratorsSid = [Security.Principal.SecurityIdentifier]::new(
         'S-1-5-32-544'
     )
+    $authenticatedUsersSid = [Security.Principal.SecurityIdentifier]::new(
+        'S-1-5-11'
+    )
     $acl = if ($IsDirectory) {
         [Security.AccessControl.DirectorySecurity]::new()
     } else {
@@ -249,6 +252,15 @@ function Get-PowerShellUpgradeSecurityDescriptor {
         )
         $acl.AddAccessRule($rule)
     }
+    $acl.AddAccessRule(
+        [Security.AccessControl.FileSystemAccessRule]::new(
+            $authenticatedUsersSid,
+            [Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            $inheritance,
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow
+        )
+    )
     $acl
 }
 
@@ -266,7 +278,8 @@ function Set-PowerShellUpgradeDirectoryAcl {
     $acl = Get-PowerShellUpgradeSecurityDescriptor -IsDirectory $true
     if ($PSCmdlet.ShouldProcess(
         $Path,
-        'replace the directory ACL with SYSTEM and Administrators access'
+        'replace the directory ACL with SYSTEM, Administrators, and ' +
+        'Authenticated Users access'
     )) {
         Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
     }
@@ -412,8 +425,16 @@ function Assert-PowerShellStageManifest {
 
     Assert-PowerShellUpgradeTreeSecurity -Path $expectedWorkRoot | Out-Null
     try {
-        $stage = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop |
-            ConvertFrom-Json -ErrorAction Stop
+        $stageJson = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
+        $convertParameters = @{
+            InputObject = $stageJson
+            ErrorAction = 'Stop'
+        }
+        $convertFromJson = Get-Command ConvertFrom-Json -ErrorAction Stop
+        if ($convertFromJson.Parameters.ContainsKey('DateKind')) {
+            $convertParameters.DateKind = 'String'
+        }
+        $stage = ConvertFrom-Json @convertParameters
     } catch {
         throw "PowerShell stage manifest is invalid JSON: $($_.Exception.Message)"
     }
@@ -423,28 +444,60 @@ function Assert-PowerShellStageManifest {
     $actualProperties = @(
         $stage.PSObject.Properties.Name | Sort-Object
     )
-    if (@(Compare-Object $expectedProperties $actualProperties).Count -ne 0) {
+    if (@(
+            Compare-Object $expectedProperties $actualProperties -CaseSensitive
+        ).Count -ne 0) {
         throw 'PowerShell stage manifest properties are not exact.'
     }
-    if ([string]$stage.Version -cne '7.7.1') {
+    foreach ($propertyName in $expectedProperties) {
+        $property = @(
+            $stage.PSObject.Properties | Where-Object {
+                $_.Name -ceq $propertyName
+            }
+        )
+        if ($property.Count -ne 1 -or $property[0].Value -isnot [string]) {
+            throw (
+                "PowerShell stage manifest property $propertyName " +
+                'must be a string.'
+            )
+        }
+    }
+    if ($stage.Version -cne '7.7.1') {
         throw "Unexpected PowerShell stage version: $($stage.Version)"
     }
-    if ([string]$stage.SourceUrl -cne $expectedUrl) {
+    if ($stage.SourceUrl -cne $expectedUrl) {
         throw "Unexpected PowerShell stage source URL: $($stage.SourceUrl)"
     }
-    if ([string]$stage.Sha256 -cne $expectedSha256) {
+    if ($stage.Sha256 -cne $expectedSha256) {
         throw "Unexpected PowerShell stage SHA256: $($stage.Sha256)"
     }
-    Assert-PowerShellUpgradePath -Path ([string]$stage.ArchivePath) `
+    if ($stage.ArchivePath -cne $expectedArchivePath) {
+        throw "Unexpected PowerShell stage ArchivePath: $($stage.ArchivePath)"
+    }
+    if ($stage.StagedRoot -cne $expectedStagedRoot) {
+        throw "Unexpected PowerShell stage StagedRoot: $($stage.StagedRoot)"
+    }
+    Assert-PowerShellUpgradePath -Path $stage.ArchivePath `
         -ExpectedPath $expectedArchivePath -Name 'ArchivePath' | Out-Null
-    Assert-PowerShellUpgradePath -Path ([string]$stage.StagedRoot) `
+    Assert-PowerShellUpgradePath -Path $stage.StagedRoot `
         -ExpectedPath $expectedStagedRoot -Name 'StagedRoot' | Out-Null
     $parsedCreated = [DateTimeOffset]::MinValue
-    if (-not [DateTimeOffset]::TryParse(
-            [string]$stage.Created,
+    if (-not [DateTimeOffset]::TryParseExact(
+            $stage.Created,
+            'o',
+            [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None,
             [ref]$parsedCreated
+        ) -or
+        -not [string]::Equals(
+            $parsedCreated.ToString('o'),
+            $stage.Created,
+            [StringComparison]::Ordinal
         )) {
-        throw "PowerShell stage manifest has invalid Created value: $($stage.Created)"
+        throw (
+            'PowerShell stage manifest Created value is not a strict ' +
+            "round-trip ISO-8601 timestamp: $($stage.Created)"
+        )
     }
     Assert-PowerShellUpgradeTreeSecurity -Path $expectedStagedRoot |
         Out-Null
@@ -458,7 +511,7 @@ function Assert-PowerShellStageManifest {
         Version = [string]$stage.Version
         SourceUrl = [string]$stage.SourceUrl
         Sha256 = [string]$stage.Sha256
-        Created = [string]$stage.Created
+        Created = $stage.Created
     }
 }
 

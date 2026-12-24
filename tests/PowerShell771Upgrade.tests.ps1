@@ -147,7 +147,7 @@ Describe 'Set-PowerShellUpgradeDirectoryAcl' {
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
     }
 
-    It 'grants only SYSTEM and Administrators inherited full control' {
+    It 'grants SYSTEM and Administrators full control plus authenticated read access' {
         $path = Join-Path $TestDrive 'secured-tools'
         New-Item $path -ItemType Directory -Force | Out-Null
         $capture = @{ Acl = $null }
@@ -163,14 +163,44 @@ Describe 'Set-PowerShellUpgradeDirectoryAcl' {
         $capture.Acl.Owner |
             Should -Be 'BUILTIN\Administrators'
         $rules = @($capture.Acl.Access)
-        $rules.Count | Should -Be 2
+        $rules.Count | Should -Be 3
         $rules.IdentityReference | Should -Contain 'NT AUTHORITY\SYSTEM'
         $rules.IdentityReference | Should -Contain 'BUILTIN\Administrators'
-        $rules | ForEach-Object {
+        $privilegedRules = @(
+            $rules | Where-Object {
+                $_.FileSystemRights -eq
+                    [Security.AccessControl.FileSystemRights]::FullControl
+            }
+        )
+        $privilegedRules.Count | Should -Be 2
+        $privilegedRules | ForEach-Object {
             $_.FileSystemRights | Should -Be 'FullControl'
             $_.AccessControlType | Should -Be 'Allow'
             $_.InheritanceFlags | Should -Be 'ContainerInherit, ObjectInherit'
         }
+        $authenticatedRule = @(
+            $rules | Where-Object {
+                $_.IdentityReference.Translate(
+                    [Security.Principal.SecurityIdentifier]
+                ).Value -eq 'S-1-5-11'
+            }
+        )
+        $authenticatedRule.Count | Should -Be 1
+        (
+            [int]$authenticatedRule[0].FileSystemRights
+        ) | Should -Be (
+            [int](
+                [Security.AccessControl.FileSystemRights]::ReadAndExecute -bor
+                [Security.AccessControl.FileSystemRights]::Synchronize
+            )
+        )
+        $authenticatedRule[0].AccessControlType | Should -Be 'Allow'
+        $authenticatedRule[0].InheritanceFlags |
+            Should -Be 'ContainerInherit, ObjectInherit'
+        (
+            [int]$authenticatedRule[0].FileSystemRights -band
+            [int][Security.AccessControl.FileSystemRights]::Write
+        ) | Should -Be 0
     }
 
     It 'rejects a reparse-point directory' {
@@ -263,7 +293,16 @@ Describe 'PowerShell upgrade path and tree security' {
             Should -Throw -ExpectedMessage '*reparse point*'
     }
 
-    It 'rejects a tree ACL that grants another principal write access' {
+    It 'rejects Authenticated Users <Rights> access' -TestCases @(
+        @{
+            Rights = [Security.AccessControl.FileSystemRights]::Modify
+        },
+        @{
+            Rights = [Security.AccessControl.FileSystemRights]::Write
+        }
+    ) {
+        param($Rights)
+        $rightsToReject = $Rights
         $root = Join-Path $TestDrive 'insecure-tree'
         $file = Join-Path $root 'System.Management.Automation.dll'
         New-Item $root -ItemType Directory -Force | Out-Null
@@ -272,8 +311,8 @@ Describe 'PowerShell upgrade path and tree security' {
         $administratorsSid = [Security.Principal.SecurityIdentifier]::new(
             'S-1-5-32-544'
         )
-        $usersSid = [Security.Principal.SecurityIdentifier]::new(
-            'S-1-5-32-545'
+        $authenticatedSid = [Security.Principal.SecurityIdentifier]::new(
+            'S-1-5-11'
         )
         Mock Get-Acl {
             $acl = if ((Get-Item -LiteralPath $LiteralPath).PSIsContainer) {
@@ -307,8 +346,8 @@ Describe 'PowerShell upgrade path and tree security' {
             if ($LiteralPath -eq $file) {
                 $acl.AddAccessRule(
                     [Security.AccessControl.FileSystemAccessRule]::new(
-                        $usersSid,
-                        [Security.AccessControl.FileSystemRights]::Modify,
+                        $authenticatedSid,
+                        $rightsToReject,
                         [Security.AccessControl.InheritanceFlags]::None,
                         [Security.AccessControl.PropagationFlags]::None,
                         [Security.AccessControl.AccessControlType]::Allow
@@ -322,7 +361,7 @@ Describe 'PowerShell upgrade path and tree security' {
             Should -Throw -ExpectedMessage '*write access*'
     }
 
-    It 'accepts a non-reparse tree secured to SYSTEM and Administrators' {
+    It 'accepts secured SYSTEM, Administrators, and authenticated read access' {
         $root = Join-Path $TestDrive 'secured-tree'
         $file = Join-Path $root 'pwsh.exe'
         New-Item $root -ItemType Directory -Force | Out-Null
@@ -330,6 +369,9 @@ Describe 'PowerShell upgrade path and tree security' {
         $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
         $administratorsSid = [Security.Principal.SecurityIdentifier]::new(
             'S-1-5-32-544'
+        )
+        $authenticatedSid = [Security.Principal.SecurityIdentifier]::new(
+            'S-1-5-11'
         )
         Mock Get-Acl {
             $isDirectory = (Get-Item -LiteralPath $LiteralPath).PSIsContainer
@@ -359,6 +401,15 @@ Describe 'PowerShell upgrade path and tree security' {
                     )
                 )
             }
+            $acl.AddAccessRule(
+                [Security.AccessControl.FileSystemAccessRule]::new(
+                    $authenticatedSid,
+                    [Security.AccessControl.FileSystemRights]::ReadAndExecute,
+                    $inheritance,
+                    [Security.AccessControl.PropagationFlags]::None,
+                    [Security.AccessControl.AccessControlType]::Allow
+                )
+            )
             $acl
         }
 
@@ -486,16 +537,46 @@ Describe 'PowerShell upgrade path and tree security' {
         Should -Invoke Set-Acl -Times 2 -Exactly
         $capture.Path | Should -Contain $root
         $capture.Path | Should -Contain $file
-        $capture.Acl | ForEach-Object {
-            $_.AreAccessRulesProtected | Should -BeTrue
-            $_.GetOwner(
+        $capture | ForEach-Object {
+            $_.Acl.AreAccessRulesProtected | Should -BeTrue
+            $_.Acl.GetOwner(
                 [Security.Principal.SecurityIdentifier]
             ).Value | Should -Be 'S-1-5-32-544'
-            $rules = @($_.Access)
-            $rules.Count | Should -Be 2
-            $rules | ForEach-Object {
+            $rules = @($_.Acl.Access)
+            $rules.Count | Should -Be 3
+            $privilegedRules = @(
+                $rules | Where-Object {
+                    $_.FileSystemRights -eq
+                        [Security.AccessControl.FileSystemRights]::FullControl
+                }
+            )
+            $privilegedRules.Count | Should -Be 2
+            $privilegedRules | ForEach-Object {
                 $_.FileSystemRights | Should -Be 'FullControl'
                 $_.AccessControlType | Should -Be 'Allow'
+            }
+            $authenticatedRule = @(
+                $rules | Where-Object {
+                    $_.IdentityReference.Translate(
+                        [Security.Principal.SecurityIdentifier]
+                    ).Value -eq 'S-1-5-11'
+                }
+            )
+            $authenticatedRule.Count | Should -Be 1
+            (
+                [int]$authenticatedRule[0].FileSystemRights
+            ) | Should -Be (
+                [int](
+                    [Security.AccessControl.FileSystemRights]::ReadAndExecute -bor
+                    [Security.AccessControl.FileSystemRights]::Synchronize
+                )
+            )
+            $authenticatedRule[0].AccessControlType | Should -Be 'Allow'
+            if ($_.Path -eq $root) {
+                $authenticatedRule[0].InheritanceFlags |
+                    Should -Be 'ContainerInherit, ObjectInherit'
+            } else {
+                $authenticatedRule[0].InheritanceFlags | Should -Be 'None'
             }
         }
     }
@@ -550,6 +631,11 @@ Describe 'Assert-PowerShellStageManifest' {
             Message = '*SHA256*'
         },
         @{
+            Field = 'ArchivePath'
+            Value = 'c:\programdata\PowerShell-Upgrade\7.7.1\PowerShell-7.7.1-win-x64.zip'
+            Message = '*ArchivePath*'
+        },
+        @{
             Field = 'StagedRoot'
             Value = 'C:\temp\PowerShell\7.7.1-staged'
             Message = '*StagedRoot*'
@@ -565,6 +651,58 @@ Describe 'Assert-PowerShellStageManifest' {
 
         { Assert-PowerShellStageManifest -Path $stagePath } |
             Should -Throw -ExpectedMessage $Message
+    }
+
+    It 'rejects a stage manifest property with the wrong key casing' {
+        $wrongCase = [ordered]@{}
+        foreach ($entry in $validStage.GetEnumerator()) {
+            $name = if ($entry.Key -ceq 'Version') {
+                'version'
+            } else {
+                $entry.Key
+            }
+            $wrongCase[$name] = $entry.Value
+        }
+        Mock Get-Content { $wrongCase | ConvertTo-Json }
+
+        { Assert-PowerShellStageManifest -Path $stagePath } |
+            Should -Throw -ExpectedMessage '*properties are not exact*'
+    }
+
+    It 'rejects a non-string <Field> stage manifest property' -TestCases @(
+        @{ Field = 'ArchivePath'; Value = 1 },
+        @{ Field = 'Created'; Value = 20261224 },
+        @{ Field = 'Sha256'; Value = 1 },
+        @{ Field = 'SourceUrl'; Value = 1 },
+        @{ Field = 'StagedRoot'; Value = 1 },
+        @{ Field = 'Version'; Value = 771 }
+    ) {
+        param($Field, $Value)
+        $invalid = [ordered]@{}
+        foreach ($entry in $validStage.GetEnumerator()) {
+            $invalid[$entry.Key] = $entry.Value
+        }
+        $invalid[$Field] = $Value
+        Mock Get-Content { $invalid | ConvertTo-Json }
+
+        { Assert-PowerShellStageManifest -Path $stagePath } |
+            Should -Throw -ExpectedMessage (
+                "*property $Field must be a string*"
+            )
+    }
+
+    It 'rejects a Created string that is not strict round-trip ISO-8601' {
+        $invalid = [ordered]@{}
+        foreach ($entry in $validStage.GetEnumerator()) {
+            $invalid[$entry.Key] = $entry.Value
+        }
+        $invalid.Created = '2026-12-24T11:30:12+07:00'
+        Mock Get-Content { $invalid | ConvertTo-Json }
+
+        { Assert-PowerShellStageManifest -Path $stagePath } |
+            Should -Throw -ExpectedMessage (
+                '*Created value is not a strict round-trip ISO-8601 timestamp*'
+            )
     }
 
     It 'rejects a stage manifest reparse point before reading it' {
@@ -1227,9 +1365,12 @@ Describe 'PowerShell 7.7.1 startup apply' {
         $stagePath = Join-Path $workRoot 'stage.json'
         $capture = @{
             Result = $null
+            PendingResult = $null
             Journal = [Collections.Generic.List[string]]::new()
             VerifiedPaths = [Collections.Generic.List[string]]::new()
+            Events = [Collections.Generic.List[string]]::new()
         }
+        $resultPath = Join-Path $workRoot 'result.json'
         Mock Get-Item {
             [pscustomobject]@{
                 FullName = $workRoot
@@ -1273,10 +1414,27 @@ Describe 'PowerShell 7.7.1 startup apply' {
             $capture.Journal.Add([string]$Value)
         }
         Mock Set-Content {
-            $capture.Result = @($Value) -join [Environment]::NewLine
-        } -ParameterFilter { $LiteralPath -eq (Join-Path $workRoot 'result.json') }
-        Mock Disable-ScheduledTask {}
-        Mock Unregister-ScheduledTask {}
+            $json = @($Value) -join [Environment]::NewLine
+            if ($LiteralPath -eq $resultPath) {
+                $capture.Result = $json
+                $capture.Events.Add('result-write')
+            } else {
+                $capture.PendingResult = $json
+            }
+        } -ParameterFilter {
+            $LiteralPath -eq $resultPath -or
+            $LiteralPath -like "$resultPath.tmp-*"
+        }
+        Mock Move-Item {
+            $capture.Result = $capture.PendingResult
+            $capture.Events.Add('result-write')
+        } -ParameterFilter { $Destination -eq $resultPath }
+        Mock Disable-ScheduledTask {
+            $capture.Events.Add('disable')
+        }
+        Mock Unregister-ScheduledTask {
+            $capture.Events.Add('unregister')
+        }
     }
 
     It 'verifies 7.7.1 and unregisters its task' {
@@ -1377,6 +1535,70 @@ Describe 'PowerShell 7.7.1 startup apply' {
         $result.BackupRoot | Should -Be $expectedBackup
         ($capture.Journal -join [Environment]::NewLine) |
             Should -Match 'success'
+    }
+
+    It 'writes result before unregistering after a successful swap' {
+        . $ApplyScript
+
+        $capture.Events.IndexOf('result-write') | Should -BeGreaterOrEqual 0
+        $capture.Events.IndexOf('result-write') |
+            Should -BeLessThan $capture.Events.IndexOf('unregister')
+    }
+
+    It 'skips unregister and disables the task when initial result write fails' {
+        $script:resultWriteAttempts = 0
+        Mock Set-Content {
+            $script:resultWriteAttempts++
+            if ($script:resultWriteAttempts -eq 1) {
+                throw 'simulated locked result'
+            }
+            $json = @($Value) -join [Environment]::NewLine
+            if ($LiteralPath -eq $resultPath) {
+                $capture.Result = $json
+                $capture.Events.Add('result-write')
+            } else {
+                $capture.PendingResult = $json
+            }
+        } -ParameterFilter {
+            $LiteralPath -eq $resultPath -or
+            $LiteralPath -like "$resultPath.tmp-*"
+        }
+
+        {
+            . $ApplyScript
+        } | Should -Throw -ExpectedMessage '*initial result write failed*'
+
+        Should -Invoke Unregister-ScheduledTask -Times 0 -Exactly
+        Should -Invoke Disable-ScheduledTask -Times 1 -Exactly `
+            -ParameterFilter { $TaskName -eq $taskName }
+        $result = $capture.Result | ConvertFrom-Json
+        $result.Success | Should -BeFalse
+        $result.SwapSucceeded | Should -BeTrue
+        $result.Error | Should -Match 'initial result write failed'
+    }
+
+    It 'preserves the initial result when the final result update fails' {
+        $script:resultMoveAttempts = 0
+        Mock Move-Item {
+            $script:resultMoveAttempts++
+            if ($script:resultMoveAttempts -eq 2) {
+                throw 'simulated final result replacement failure'
+            }
+            $capture.Result = $capture.PendingResult
+            $capture.Events.Add('result-write')
+        } -ParameterFilter { $Destination -eq $resultPath }
+
+        {
+            . $ApplyScript
+        } | Should -Throw -ExpectedMessage '*final result write failed*'
+
+        $script:resultMoveAttempts | Should -Be 2
+        $result = $capture.Result | ConvertFrom-Json
+        $result.Success | Should -BeFalse
+        $result.SwapSucceeded | Should -BeTrue
+        $result.TaskAction | Should -Not -Be 'Unregistered'
+        $result.Error | Should -BeNullOrEmpty
+        Should -Invoke Unregister-ScheduledTask -Times 1 -Exactly
     }
 
     It 'disables the task and preserves the backup journal on failure' {

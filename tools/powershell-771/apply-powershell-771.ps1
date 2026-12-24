@@ -34,6 +34,62 @@ $taskAction = 'Not attempted'
 $journalErrors = [Collections.Generic.List[string]]::new()
 $workRootTrusted = $false
 
+function Get-PowerShellUpgradeResult {
+    param(
+        [Parameter(Mandatory)][bool]$Success,
+        [Parameter(Mandatory)][string]$TaskAction
+    )
+    [ordered]@{
+        Success = $Success
+        SwapSucceeded = $swapSucceeded
+        Version = if ($swapSucceeded) { '7.7.1' } else { $null }
+        Started = $startedAt
+        Completed = $completedAt
+        StagePath = $stagePath
+        StagedRoot = $stagedRoot
+        ActiveRoot = $ActiveRoot
+        BackupRoot = $backupRoot
+        RollbackSucceeded = if ($swapResult) {
+            $swapResult.RollbackSucceeded
+        } else {
+            $null
+        }
+        RollbackError = if ($swapResult) {
+            $swapResult.RollbackError
+        } else {
+            $null
+        }
+        Error = $errorMessage
+        Warning = $warningMessage
+        JournalError = if ($journalErrors.Count) {
+            $journalErrors -join '; '
+        } else {
+            $null
+        }
+        TaskName = $TaskName
+        TaskAction = $TaskAction
+        JournalPath = $journalPath
+    }
+}
+
+function Write-PowerShellUpgradeResultAtomic {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][object]$Result
+    )
+    $temporaryPath = "$Path.tmp-$([guid]::NewGuid().ToString('N'))"
+    try {
+        $json = $Result | ConvertTo-Json -Depth 4
+        Set-Content -LiteralPath $temporaryPath -Value $json -Encoding utf8 `
+            -ErrorAction Stop
+        Move-Item -LiteralPath $temporaryPath -Destination $Path -Force `
+            -ErrorAction Stop
+    } finally {
+        Remove-Item -LiteralPath $temporaryPath -Force `
+            -ErrorAction SilentlyContinue
+    }
+}
+
 function Write-UpgradeJournal {
     param([Parameter(Mandatory)][string]$Message)
     if (-not $workRootTrusted) {
@@ -112,7 +168,29 @@ if (-not $errorMessage) {
     Write-UpgradeJournal -Message "PowerShell 7.7.1 apply failed: $errorMessage"
 }
 
-if ($swapSucceeded) {
+$completedAt = (Get-Date).ToString('o')
+$initialResultWritten = $false
+if ($workRootTrusted) {
+    $initialResult = Get-PowerShellUpgradeResult -Success $false `
+        -TaskAction 'Cleanup pending'
+    try {
+        Write-PowerShellUpgradeResultAtomic -Path $resultPath `
+            -Result $initialResult
+        $initialResultWritten = $true
+    } catch {
+        $resultWriteError = (
+            "Initial result write failed: $($_.Exception.Message)"
+        )
+        $errorMessage = if ($errorMessage) {
+            "$errorMessage; $resultWriteError"
+        } else {
+            $resultWriteError
+        }
+        Write-UpgradeJournal -Message $resultWriteError
+    }
+}
+
+if ($swapSucceeded -and $initialResultWritten) {
     try {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false `
             -ErrorAction Stop
@@ -137,8 +215,17 @@ if ($swapSucceeded) {
 } else {
     try {
         Disable-ScheduledTask -TaskName $TaskName -ErrorAction Stop | Out-Null
-        $taskAction = 'Disabled'
-        Write-UpgradeJournal -Message "Task disabled after failure: $TaskName"
+        $taskAction = if ($swapSucceeded) {
+            'Disabled after initial result write failure'
+        } else {
+            'Disabled'
+        }
+        $cleanupReason = if ($swapSucceeded) {
+            'after initial result write failure'
+        } else {
+            'after failure'
+        }
+        Write-UpgradeJournal -Message "Task disabled $cleanupReason`: $TaskName"
     } catch {
         $disableError = $_.Exception.Message
         $errorMessage = if ($errorMessage) {
@@ -154,40 +241,24 @@ if ($swapSucceeded) {
 $completedAt = (Get-Date).ToString('o')
 $success = $swapSucceeded -and (
     $taskAction -in @('Unregistered', 'Disabled after unregister failure')
-)
-[ordered]@{
-    Success = $success
-    SwapSucceeded = $swapSucceeded
-    Version = if ($swapSucceeded) { '7.7.1' } else { $null }
-    Started = $startedAt
-    Completed = $completedAt
-    StagePath = $stagePath
-    StagedRoot = $stagedRoot
-    ActiveRoot = $ActiveRoot
-    BackupRoot = $backupRoot
-    RollbackSucceeded = if ($swapResult) {
-        $swapResult.RollbackSucceeded
-    } else {
-        $null
-    }
-    RollbackError = if ($swapResult) {
-        $swapResult.RollbackError
-    } else {
-        $null
-    }
-    Error = $errorMessage
-    Warning = $warningMessage
-    JournalError = if ($journalErrors.Count) {
-        $journalErrors -join '; '
-    } else {
-        $null
-    }
-    TaskName = $TaskName
-    TaskAction = $taskAction
-    JournalPath = $journalPath
-} | ConvertTo-Json -Depth 4 | ForEach-Object {
-    if ($workRootTrusted) {
-        $_ | Set-Content -LiteralPath $resultPath -Encoding utf8
+) -and $initialResultWritten
+$finalResult = Get-PowerShellUpgradeResult -Success $success `
+    -TaskAction $taskAction
+if ($workRootTrusted) {
+    try {
+        Write-PowerShellUpgradeResultAtomic -Path $resultPath `
+            -Result $finalResult
+    } catch {
+        $finalResultWriteError = (
+            "Final result write failed: $($_.Exception.Message)"
+        )
+        $errorMessage = if ($errorMessage) {
+            "$errorMessage; $finalResultWriteError"
+        } else {
+            $finalResultWriteError
+        }
+        $success = $false
+        Write-UpgradeJournal -Message $finalResultWriteError
     }
 }
 
