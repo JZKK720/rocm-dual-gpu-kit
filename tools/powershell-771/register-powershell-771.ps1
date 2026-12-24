@@ -15,6 +15,10 @@ $taskName = 'PowerShell 7.7.1 System Upgrade'
 $systemPwsh = Join-Path $env:SystemRoot `
     'System32\WindowsPowerShell\v1.0\powershell.exe'
 $applyScript = Join-Path $TaskRoot 'apply-powershell-771.ps1'
+$ExpectedCommonScriptSha256 =
+    'D60FE6094C2C21DEEC94731CE6338C231367F529BC2048F5748AF60854E53DED'
+$ExpectedApplyScriptSha256 =
+    '1E0107CCE4AFB6BA565DB662A20041EFC72E6BA3DBF4B12EBC20E605ADCBF18E'
 
 "=== PowerShell 7.7.1 registration (dry-run: $(-not $Apply)) ==="
 "  Task name : $taskName"
@@ -40,6 +44,12 @@ if (-not (Test-Path -LiteralPath $commonSource -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $applySource -PathType Leaf)) {
     throw "PowerShell upgrade apply script not found: $applySource"
 }
+Assert-PowerShellScriptIntegrity -Path $commonSource `
+    -ExpectedSha256 $ExpectedCommonScriptSha256 `
+    -Name 'Source common.ps1' | Out-Null
+Assert-PowerShellScriptIntegrity -Path $applySource `
+    -ExpectedSha256 $ExpectedApplyScriptSha256 `
+    -Name 'Source apply-powershell-771.ps1' | Out-Null
 
 $versionRoot = Split-Path -Parent $TaskRoot
 $upgradeRoot = Split-Path -Parent $versionRoot
@@ -48,21 +58,31 @@ foreach ($directory in @($upgradeRoot, $versionRoot, $TaskRoot)) {
     Set-PowerShellUpgradeDirectoryAcl -Path $directory
 }
 
-foreach ($destination in @(
-    (Join-Path $TaskRoot 'common.ps1'),
-    (Join-Path $TaskRoot 'apply-powershell-771.ps1')
+foreach ($file in @(
+    @{
+        Source = $commonSource
+        Destination = Join-Path $TaskRoot 'common.ps1'
+        ExpectedSha256 = $ExpectedCommonScriptSha256
+        Name = 'Destination common.ps1'
+    },
+    @{
+        Source = $applySource
+        Destination = Join-Path $TaskRoot 'apply-powershell-771.ps1'
+        ExpectedSha256 = $ExpectedApplyScriptSha256
+        Name = 'Destination apply-powershell-771.ps1'
+    }
 )) {
+    $destination = $file.Destination
     if (Test-Path -LiteralPath $destination) {
-        $destinationItem = Get-Item -LiteralPath $destination -Force `
-            -ErrorAction Stop
-        if ($destinationItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw "PowerShell upgrade script is a reparse point: $destination"
-        }
+        Assert-PowerShellScriptIntegrity -Path $destination `
+            -ExpectedSha256 $file.ExpectedSha256 -Name $file.Name | Out-Null
         Remove-Item -LiteralPath $destination -Force -ErrorAction Stop
     }
+    Copy-Item -LiteralPath $file.Source -Destination $destination `
+        -Force -ErrorAction Stop
+    Assert-PowerShellScriptIntegrity -Path $destination `
+        -ExpectedSha256 $file.ExpectedSha256 -Name $file.Name | Out-Null
 }
-Copy-Item -LiteralPath $commonSource -Destination $TaskRoot -Force
-Copy-Item -LiteralPath $applySource -Destination $TaskRoot -Force
 Set-PowerShellUpgradeTreeSecurity -Path $TaskRoot | Out-Null
 Assert-PowerShellUpgradeTreeSecurity -Path $TaskRoot | Out-Null
 
@@ -71,7 +91,7 @@ $action = New-ScheduledTaskAction -Execute $systemPwsh `
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' `
     -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
+$settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::FromMinutes(15))
 Register-ScheduledTask -TaskName $taskName -Action $action `

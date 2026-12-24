@@ -62,6 +62,145 @@ BeforeAll {
             ModuleChecks = @()
         }
     }
+
+    function New-TestCompleteBenchmarkRequest {
+        param(
+            [string]$Phase,
+            [int]$Pair,
+            [int]$Position,
+            [string]$Arm
+        )
+        $port = if ($Arm -eq 'Hip71') { 43171 } else { 43172 }
+        $endpoint = "http://127.0.0.1:$port"
+        return [pscustomobject]@{
+            Phase = $Phase
+            Pair = $Pair
+            Position = $Position
+            Arm = $Arm
+            Endpoint = $endpoint
+            ControlProcessId = $port
+            Seed = 771000 + $Pair
+            TokensPerSec = 100
+            EvalCount = 128
+            Predict = 128
+            EvalMs = 1280
+            LoadMs = 20
+            TotalWallMs = 2000
+            RestWallMs = 720
+            RequestWallMs = 2050
+            Evidence = [pscustomobject]@{
+                Pass = $true
+                Endpoint = $endpoint
+                ParentProcessId = $port
+                RunnerPid = $port + 10
+                Model = 'glm-ocr:q8_0'
+                ExpectedModel = 'glm-ocr:q8_0'
+                SizeVram = 987654321
+                OllamaVersion = '0.40.25'
+                ExecutablePath = 'C:\Ollama\ollama.exe'
+                Modules = @(
+                    [pscustomobject]@{
+                        ModuleName = 'ggml-hip.dll'
+                        FileName =
+                            'C:\Ollama\lib\ollama\rocm_v7_1\ggml-hip.dll'
+                    }
+                )
+                ModuleVerdict = [pscustomobject]@{
+                    Pass = $true
+                    Missing = @()
+                    WrongPaths = @()
+                    UnexpectedDriverPaths = @()
+                }
+            }
+        }
+    }
+
+    function New-TestCompleteBenchmarkResult {
+        param(
+            [string]$PowerShellVersion = '7.7.1',
+            [switch]$Baseline
+        )
+        $warmupRows = @(
+            New-TestCompleteBenchmarkRequest `
+                -Phase 'Warmup' -Pair 1 -Position 1 -Arm 'Hip72'
+            New-TestCompleteBenchmarkRequest `
+                -Phase 'Warmup' -Pair 1 -Position 2 -Arm 'Hip71'
+        )
+        $measuredRows = @()
+        for ($pair = 1; $pair -le 7; $pair++) {
+            $first = if ($pair % 2) { 'Hip72' } else { 'Hip71' }
+            $second = if ($pair % 2) { 'Hip71' } else { 'Hip72' }
+            $measuredRows += New-TestCompleteBenchmarkRequest `
+                -Phase 'Measured' -Pair $pair -Position 1 -Arm $first
+            $measuredRows += New-TestCompleteBenchmarkRequest `
+                -Phase 'Measured' -Pair $pair -Position 2 -Arm $second
+        }
+        $allRows = @($warmupRows) + @($measuredRows)
+        $moduleChecks = @(
+            $allRows | ForEach-Object {
+                [pscustomobject]@{
+                    Phase = $_.Phase
+                    Pair = $_.Pair
+                    Position = $_.Position
+                    Arm = $_.Arm
+                    Endpoint = $_.Evidence.Endpoint
+                    RunnerPid = $_.Evidence.RunnerPid
+                    Model = $_.Evidence.Model
+                    ExpectedModel = $_.Evidence.ExpectedModel
+                    SizeVram = $_.Evidence.SizeVram
+                    ExecutablePath = $_.Evidence.ExecutablePath
+                    OllamaVersion = $_.Evidence.OllamaVersion
+                    Pass = $_.Evidence.Pass
+                    ModuleVerdict = $_.Evidence.ModuleVerdict
+                    Modules = @($_.Evidence.Modules)
+                }
+            }
+        )
+        $powershellComparison = if ($Baseline) {
+            $null
+        } else {
+            [pscustomobject]@{
+                Pass = $true
+                Ratio = 1
+                DeltaPercent = 0
+                BaselinePowerShellVersion = '7.6.11'
+                BaselineResult = 'C:\bench\baseline.json'
+                BaselineMedian = 100
+            }
+        }
+        return [pscustomobject]@{
+            PowershellVersion = $PowerShellVersion
+            OllamaVersion = '0.40.25'
+            ReleaseGate = -not $Baseline
+            Model = 'glm-ocr:q8_0'
+            Context = 2048
+            Predict = 128
+            Warmups = 1
+            BaselineResult = if ($Baseline) {
+                ''
+            } else {
+                'C:\bench\baseline.json'
+            }
+            Hip71 = [pscustomobject]@{
+                Median = 100; Mean = 100; Min = 95; Max = 105; Runs = 7
+            }
+            Hip72 = [pscustomobject]@{
+                Median = 98; Mean = 98; Min = 94; Max = 102; Runs = 7
+            }
+            Comparison = [pscustomobject]@{
+                Pass = $true; Ratio = 0.98; DeltaPercent = -2;
+                MinimumRatio = 0.95
+            }
+            PowershellComparison = $powershellComparison
+            WarmupRuns = @($warmupRows)
+            Runs = @($measuredRows)
+            AllRequests = @($allRows)
+            ModuleChecks = @($moduleChecks)
+            ProductionVersionInitial = '0.40.25'
+            ProductionVersionFinal = '0.40.25'
+            ProductionEndpointFinal = [pscustomobject]@{ models = @() }
+        }
+    }
 }
 
 Describe 'Ollama HIP benchmark statistics' {
@@ -94,6 +233,20 @@ Describe 'Ollama HIP benchmark statistics' {
         $r.DeltaPercent | Should -Be -5
     }
 
+    It 'compares raw decimal precision before presentation rounding' {
+        Invoke-FunctionFromScript 'Get-BenchmarkSummary'
+        Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+        $summary = Get-BenchmarkSummary -Runs @(
+            [pscustomobject]@{ TokensPerSec = 94.999 }
+        )
+
+        $summary.Median | Should -Be 94.999
+        (Compare-BenchmarkArms `
+                -ControlMedian 100 `
+                -CandidateMedian $summary.Median).Pass |
+            Should -BeFalse
+    }
+
     It 'rejects 7.2 below the five-percent floor' {
         Invoke-FunctionFromScript 'Compare-BenchmarkArms'
         (Compare-BenchmarkArms -ControlMedian 100 -CandidateMedian 94.9).Pass |
@@ -118,7 +271,8 @@ Describe 'Ollama HIP benchmark statistics' {
 Describe 'Ollama backend path validation' {
     It 'accepts bundled rocm_v7_1 compute DLLs and driver HIP runtime' {
         Invoke-FunctionFromScript 'Test-OllamaHipModules'
-        $result = Test-OllamaHipModules -Modules @(
+        $result = Test-OllamaHipModules `
+            -OllamaExecutable 'C:\Ollama\ollama.exe' -Modules @(
             [pscustomobject]@{ ModuleName='ggml-hip.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\ggml-hip.dll' },
             [pscustomobject]@{ ModuleName='libhipblas.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\libhipblas.dll' },
             [pscustomobject]@{ ModuleName='libhipblaslt.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\libhipblaslt.dll' },
@@ -142,7 +296,8 @@ Describe 'Ollama backend path validation' {
 
     It 'rejects a compute module from the system HIP SDK' {
         Invoke-FunctionFromScript 'Test-OllamaHipModules'
-        $result = Test-OllamaHipModules -Modules @(
+        $result = Test-OllamaHipModules `
+            -OllamaExecutable 'C:\Ollama\ollama.exe' -Modules @(
             [pscustomobject]@{ ModuleName='ggml-hip.dll'; FileName='C:\Program Files\AMD\ROCm\7.2\bin\ggml-hip.dll' },
             [pscustomobject]@{ ModuleName='libhipblas.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\libhipblas.dll' },
             [pscustomobject]@{ ModuleName='libhipblaslt.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\libhipblaslt.dll' },
@@ -159,7 +314,8 @@ Describe 'Ollama backend path validation' {
 
     It 'rejects modules when the required driver runtime is missing' {
         Invoke-FunctionFromScript 'Test-OllamaHipModules'
-        $result = Test-OllamaHipModules -Modules @(
+        $result = Test-OllamaHipModules `
+            -OllamaExecutable 'C:\Ollama\ollama.exe' -Modules @(
             [pscustomobject]@{ ModuleName='ggml-hip.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\ggml-hip.dll' },
             [pscustomobject]@{ ModuleName='libhipblas.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\libhipblas.dll' },
             [pscustomobject]@{ ModuleName='libhipblaslt.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\libhipblaslt.dll' },
@@ -170,17 +326,59 @@ Describe 'Ollama backend path validation' {
         $result.WrongPaths | Should -BeNullOrEmpty
         $result.UnexpectedDriverPaths | Should -BeNullOrEmpty
     }
+
+    It 'rejects a same-suffix module outside the launched Ollama root' {
+        Invoke-FunctionFromScript 'Test-OllamaHipModules'
+
+        $result = Test-OllamaHipModules `
+            -OllamaExecutable 'C:\Ollama\ollama.exe' -Modules @(
+                [pscustomobject]@{
+                    ModuleName = 'ggml-hip.dll'
+                    FileName =
+                        'C:\Untrusted\lib\ollama\rocm_v7_1\ggml-hip.dll'
+                },
+                [pscustomobject]@{
+                    ModuleName = 'libhipblas.dll'
+                    FileName =
+                        'C:\Ollama\lib\ollama\rocm_v7_1\libhipblas.dll'
+                },
+                [pscustomobject]@{
+                    ModuleName = 'libhipblaslt.dll'
+                    FileName =
+                        'C:\Ollama\lib\ollama\rocm_v7_1\libhipblaslt.dll'
+                },
+                [pscustomobject]@{
+                    ModuleName = 'rocblas.dll'
+                    FileName =
+                        'C:\Ollama\lib\ollama\rocm_v7_1\rocblas.dll'
+                },
+                [pscustomobject]@{
+                    ModuleName = 'amdhip64_7.dll'
+                    FileName = 'C:\Windows\System32\amdhip64_7.dll'
+                }
+            )
+
+        $result.Pass | Should -BeFalse
+        $result.WrongPaths | Should -Contain (
+            'C:\Untrusted\lib\ollama\rocm_v7_1\ggml-hip.dll'
+        )
+    }
 }
 
 Describe 'Ollama control process lifecycle' {
     It 'inherits output streams without redirecting pipes' {
         Invoke-FunctionFromScript 'Copy-OllamaEnvironment'
+        Invoke-FunctionFromScript 'Get-OllamaPortListeners'
+        Invoke-FunctionFromScript 'Assert-OllamaPortAvailable'
+        Invoke-FunctionFromScript 'Assert-OllamaVersion'
         Invoke-FunctionFromScript 'Wait-OllamaHealthy'
         Invoke-FunctionFromScript 'Start-OllamaControl'
         $localAppData = Install-FakeOllamaExecutable
         $previousLocalAppData = $env:LOCALAPPDATA
         $control = $null
-        Mock Wait-OllamaHealthy {}
+        Mock Wait-OllamaHealthy {
+            [pscustomobject]@{ version = '0.40.25' }
+        }
 
         try {
             $env:LOCALAPPDATA = $localAppData
@@ -198,6 +396,120 @@ Describe 'Ollama control process lifecycle' {
             }
         }
     }
+
+    It 'rejects a spare port that already has a listener' {
+        Invoke-FunctionFromScript 'Get-OllamaPortListeners'
+        Invoke-FunctionFromScript 'Assert-OllamaPortAvailable'
+        Mock Get-NetTCPConnection {
+            [pscustomobject]@{
+                LocalAddress = '127.0.0.1'
+                LocalPort = 43117
+                State = 'Listen'
+                OwningProcess = 9917
+            }
+        }
+
+        {
+            Assert-OllamaPortAvailable -Port 43117
+        } | Should -Throw -ExpectedMessage '*43117*PID 9917*'
+    }
+
+    It 'rejects a healthy endpoint owned by another listener PID' {
+        Invoke-FunctionFromScript 'Get-OllamaPortListeners'
+        Invoke-FunctionFromScript 'Wait-OllamaHealthy'
+        Mock Get-NetTCPConnection {
+            [pscustomobject]@{
+                LocalAddress = '127.0.0.1'
+                LocalPort = 43118
+                State = 'Listen'
+                OwningProcess = 9918
+            }
+        }
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{ version = '0.40.25' }
+        }
+
+        {
+            Wait-OllamaHealthy -Port 43118 `
+                -Process ([Diagnostics.Process]::GetCurrentProcess())
+        } | Should -Throw -ExpectedMessage '*listener*PID 9918*'
+        Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+    }
+
+    It 'refuses a control whose API identity is not Ollama 0.40.25' {
+        Invoke-FunctionFromScript 'Copy-OllamaEnvironment'
+        Invoke-FunctionFromScript 'Get-OllamaPortListeners'
+        Invoke-FunctionFromScript 'Assert-OllamaPortAvailable'
+        Invoke-FunctionFromScript 'Assert-OllamaVersion'
+        Invoke-FunctionFromScript 'Wait-OllamaHealthy'
+        Invoke-FunctionFromScript 'Stop-OllamaControl'
+        Invoke-FunctionFromScript 'Start-OllamaControl'
+        $localAppData = Install-FakeOllamaExecutable
+        $previousLocalAppData = $env:LOCALAPPDATA
+        $capture = @{}
+        Mock Wait-OllamaHealthy {
+            [pscustomobject]@{ version = '0.40.24' }
+        }
+        Mock Stop-OllamaControl {}
+
+        try {
+            $env:LOCALAPPDATA = $localAppData
+            {
+                $capture.Control = Start-OllamaControl `
+                    -HipRoot 'C:\ROCm\7.1' `
+                    -Port 43119 -ModelRoot 'C:\OllamaModels'
+            } | Should -Throw -ExpectedMessage '*0.40.25*0.40.24*'
+            Should -Invoke Stop-OllamaControl -Times 1 -Exactly
+        } finally {
+            $env:LOCALAPPDATA = $previousLocalAppData
+            if ($capture.Control -and
+                -not $capture.Control.Process.HasExited) {
+                $capture.Control.Process.Kill()
+                $capture.Control.Process.WaitForExit(5000) | Out-Null
+            }
+        }
+    }
+}
+
+Describe 'Ollama request timing and identity' {
+    It 'records raw throughput and total/rest wall time' {
+        Invoke-FunctionFromScript 'Invoke-OllamaGenerate'
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{
+                eval_count = 128
+                eval_duration = 3000000000
+                load_duration = 200000000
+                total_duration = 4000000000
+            }
+        }
+
+        $metrics = Invoke-OllamaGenerate `
+            -Base 'http://127.0.0.1:43120' -Model 'glm-ocr:q8_0' `
+            -Context 2048 -Predict 128 -Seed 771001
+
+        $metrics.TokensPerSec | Should -Be (128 / 3)
+        $metrics.TotalWallMs | Should -Be 4000
+        $metrics.RestWallMs | Should -Be 1000
+        $metrics.RequestWallMs | Should -BeGreaterThan 0
+    }
+
+    It 'rejects a generation that did not produce exactly Predict tokens' {
+        Invoke-FunctionFromScript 'Invoke-OllamaGenerate'
+        Mock Invoke-RestMethod {
+            [pscustomobject]@{
+                eval_count = 127
+                eval_duration = 3000000000
+                load_duration = 200000000
+                total_duration = 4000000000
+            }
+        }
+
+        {
+            Invoke-OllamaGenerate `
+                -Base 'http://127.0.0.1:43121' -Model 'glm-ocr:q8_0' `
+                -Context 2048 -Predict 128 -Seed 771002
+        } | Should -Throw -ExpectedMessage '*EvalCount*127*Predict*128*'
+    }
 }
 
 Describe 'Ollama HIP benchmark orchestration' {
@@ -209,6 +521,7 @@ Describe 'Ollama HIP benchmark orchestration' {
                 $text | Should -Match 'rocm_v7_1'
                 $text | Should -Match 'summary\.md'
                 $text | Should -Match 'BaselineResult'
+                $text | Should -Match 'ReleaseGate'
             }
 
             It 'alternates the first arm in every seven-run A/B pair' {
@@ -242,6 +555,118 @@ Describe 'Ollama HIP benchmark orchestration' {
                 {
                     Test-HipBenchmarkConfiguration -Hip71Port 11436 -Hip72Port 11437
                 } | Should -Not -Throw
+            }
+
+            It 'requires the exact benchmark protocol in release-gate mode' {
+                Invoke-FunctionFromScript 'Test-HipBenchmarkConfiguration'
+
+                {
+                    Test-HipBenchmarkConfiguration `
+                        -Hip71Port 43171 -Hip72Port 43172 `
+                        -Model 'glm-ocr:q8_0' -Context 2048 -Predict 128 `
+                        -Warmups 1 -Runs 7 `
+                        -BaselineResult 'C:\bench\baseline.json' `
+                        -ReleaseGate
+                } | Should -Not -Throw
+            }
+
+            It 'rejects a release-gate protocol override' -TestCases @(
+                @{
+                    Model = 'qwen3:8b'
+                    Context = 2048
+                    Predict = 128
+                    Warmups = 1
+                    Runs = 7
+                    BaselineResult = 'C:\bench\baseline.json'
+                    Message = '*glm-ocr:q8_0*'
+                },
+                @{
+                    Model = 'glm-ocr:q8_0'
+                    Context = 4096
+                    Predict = 128
+                    Warmups = 1
+                    Runs = 7
+                    BaselineResult = 'C:\bench\baseline.json'
+                    Message = '*Context*2048*'
+                },
+                @{
+                    Model = 'glm-ocr:q8_0'
+                    Context = 2048
+                    Predict = 256
+                    Warmups = 1
+                    Runs = 7
+                    BaselineResult = 'C:\bench\baseline.json'
+                    Message = '*Predict*128*'
+                },
+                @{
+                    Model = 'glm-ocr:q8_0'
+                    Context = 2048
+                    Predict = 128
+                    Warmups = 2
+                    Runs = 7
+                    BaselineResult = 'C:\bench\baseline.json'
+                    Message = '*warmup*1*'
+                },
+                @{
+                    Model = 'glm-ocr:q8_0'
+                    Context = 2048
+                    Predict = 128
+                    Warmups = 1
+                    Runs = 1
+                    BaselineResult = 'C:\bench\baseline.json'
+                    Message = '*7 pairs*'
+                },
+                @{
+                    Model = 'glm-ocr:q8_0'
+                    Context = 2048
+                    Predict = 128
+                    Warmups = 1
+                    Runs = 7
+                    BaselineResult = ''
+                    Message = '*7.6.11 baseline*'
+                }
+            ) {
+                param(
+                    $Model,
+                    $Context,
+                    $Predict,
+                    $Warmups,
+                    $Runs,
+                    $BaselineResult,
+                    $Message
+                )
+                Invoke-FunctionFromScript 'Test-HipBenchmarkConfiguration'
+
+                {
+                    Test-HipBenchmarkConfiguration `
+                        -Hip71Port 43171 -Hip72Port 43172 `
+                        -Model $Model -Context $Context -Predict $Predict `
+                        -Warmups $Warmups -Runs $Runs `
+                        -BaselineResult $BaselineResult -ReleaseGate
+                } | Should -Throw -ExpectedMessage $Message
+            }
+
+            It 'accepts complete request and evidence metadata in release gate' {
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+
+                {
+                    Assert-HipBenchmarkResultContract `
+                        -Result (New-TestCompleteBenchmarkResult) `
+                        -RequirePowershellComparison
+                } | Should -Not -Throw
+            }
+
+            It 'rejects incomplete release-gate evidence' {
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                $result = New-TestCompleteBenchmarkResult
+                $result.AllRequests[0].PSObject.Properties.Remove(
+                    'TotalWallMs'
+                )
+
+                {
+                    Assert-HipBenchmarkResultContract `
+                        -Result $result -RequirePowershellComparison
+                } | Should -Throw -ExpectedMessage '*TotalWallMs*complete*'
             }
 
             It 'refuses to start an individual control on the production port' {
@@ -320,11 +745,15 @@ Describe 'Ollama HIP benchmark orchestration' {
                     Arm = 'Hip71'
                     Base = 'http://127.0.0.1:43171'
                     Process = [pscustomobject]@{ Id = 43171 }
+                    ExecutablePath = 'C:\Ollama\ollama.exe'
+                    OllamaVersion = '0.40.25'
                 }
                 $hip72 = [pscustomobject]@{
                     Arm = 'Hip72'
                     Base = 'http://127.0.0.1:43172'
                     Process = [pscustomobject]@{ Id = 43172 }
+                    ExecutablePath = 'C:\Ollama\ollama.exe'
+                    OllamaVersion = '0.40.25'
                 }
 
                 $result = Invoke-OllamaBenchmarkCycle `
@@ -377,10 +806,14 @@ Describe 'Ollama HIP benchmark orchestration' {
                 $hip71 = [pscustomobject]@{
                     Base = 'http://127.0.0.1:43171'
                     Process = [pscustomobject]@{ Id = 43171 }
+                    ExecutablePath = 'C:\Ollama\ollama.exe'
+                    OllamaVersion = '0.40.25'
                 }
                 $hip72 = [pscustomobject]@{
                     Base = 'http://127.0.0.1:43172'
                     Process = [pscustomobject]@{ Id = 43172 }
+                    ExecutablePath = 'C:\Ollama\ollama.exe'
+                    OllamaVersion = '0.40.25'
                 }
 
                 $result = Invoke-OllamaBenchmarkCycle `
@@ -430,7 +863,9 @@ Describe 'Ollama HIP benchmark orchestration' {
                 $evidence = Get-OllamaControlEvidence `
                     -Base 'http://127.0.0.1:43119' `
                     -ParentProcessId 43118 `
-                    -Model 'glm-ocr:q8_0'
+                    -Model 'glm-ocr:q8_0' `
+                    -OllamaExecutable 'C:\Ollama\ollama.exe' `
+                    -OllamaVersion '0.40.25'
 
                 $evidence.Pass | Should -BeTrue
                 $evidence.Endpoint | Should -Be 'http://127.0.0.1:43119'
@@ -466,6 +901,86 @@ Describe 'Ollama HIP benchmark orchestration' {
                 $comparison.Pass | Should -BeTrue
                 $comparison.Ratio | Should -Be 0.95
                 $comparison.BaselinePowerShellVersion | Should -Be '7.6.11'
+            }
+
+            It 'requires a complete PowerShell 7.6.11 release baseline' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                Invoke-FunctionFromScript 'Get-PowerShellBenchmarkComparison'
+                $baselinePath = Join-Path $TestDrive `
+                    'strict-release-baseline.json'
+                $baseline = New-TestCompleteBenchmarkResult -Baseline `
+                    -PowerShellVersion '7.6.11'
+                $baseline | ConvertTo-Json -Depth 20 |
+                    Set-Content -LiteralPath $baselinePath
+
+                $comparison = Get-PowerShellBenchmarkComparison `
+                    -BaselineResult $baselinePath `
+                    -CurrentPowerShellVersion '7.7.1' `
+                    -CandidateMedian 95 -ReleaseGate
+
+                $comparison.Pass | Should -BeTrue
+                $comparison.BaselinePowerShellVersion | Should -Be '7.6.11'
+            }
+
+            It 'rejects release baselines with incomplete evidence' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                Invoke-FunctionFromScript 'Get-PowerShellBenchmarkComparison'
+                $baselinePath = Join-Path $TestDrive `
+                    'incomplete-release-baseline.json'
+                $baseline = New-TestCompleteBenchmarkResult -Baseline `
+                    -PowerShellVersion '7.6.11'
+                $baseline.AllRequests = @($baseline.AllRequests | Select-Object `
+                    -Skip 1)
+                $baseline | ConvertTo-Json -Depth 20 |
+                    Set-Content -LiteralPath $baselinePath
+
+                {
+                    Get-PowerShellBenchmarkComparison `
+                        -BaselineResult $baselinePath `
+                        -CurrentPowerShellVersion '7.7.1' `
+                        -CandidateMedian 95 -ReleaseGate
+                } | Should -Throw -ExpectedMessage '*complete*16 requests*'
+            }
+
+            It 'rejects a release baseline from a different PowerShell version' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                Invoke-FunctionFromScript 'Get-PowerShellBenchmarkComparison'
+                $baselinePath = Join-Path $TestDrive `
+                    'wrong-version-release-baseline.json'
+                $baseline = New-TestCompleteBenchmarkResult -Baseline `
+                    -PowerShellVersion '7.7.0'
+                $baseline | ConvertTo-Json -Depth 20 |
+                    Set-Content -LiteralPath $baselinePath
+
+                {
+                    Get-PowerShellBenchmarkComparison `
+                        -BaselineResult $baselinePath `
+                        -CurrentPowerShellVersion '7.7.1' `
+                        -CandidateMedian 95 -ReleaseGate
+                } | Should -Throw -ExpectedMessage '*7.6.11 baseline*'
+            }
+
+            It 'rejects a release baseline that failed its HIP comparison' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                Invoke-FunctionFromScript 'Get-PowerShellBenchmarkComparison'
+                $baselinePath = Join-Path $TestDrive `
+                    'failed-hip-release-baseline.json'
+                $baseline = New-TestCompleteBenchmarkResult -Baseline `
+                    -PowerShellVersion '7.6.11'
+                $baseline.Comparison.Pass = $false
+                $baseline | ConvertTo-Json -Depth 20 |
+                    Set-Content -LiteralPath $baselinePath
+
+                {
+                    Get-PowerShellBenchmarkComparison `
+                        -BaselineResult $baselinePath `
+                        -CurrentPowerShellVersion '7.7.1' `
+                        -CandidateMedian 95 -ReleaseGate
+                } | Should -Throw -ExpectedMessage '*baseline*comparison*PASS*'
             }
 
             It 'writes machine-readable and Markdown result contracts' {
@@ -586,9 +1101,78 @@ Describe 'Ollama HIP benchmark orchestration' {
                 } | Should -Throw -ExpectedMessage '*sentinel report write failure*'
             }
 
+            It 'rejects production Ollama identity before launching controls' {
+                Invoke-FunctionFromScript 'Test-HipBenchmarkConfiguration'
+                Invoke-FunctionFromScript 'Get-OllamaModelRoot'
+                Invoke-FunctionFromScript 'Get-OllamaPortListeners'
+                Invoke-FunctionFromScript 'Assert-OllamaPortAvailable'
+                Invoke-FunctionFromScript 'Assert-OllamaVersion'
+                Invoke-FunctionFromScript 'Start-OllamaControl'
+                Invoke-FunctionFromScript 'Invoke-HipOllamaBenchmark'
+                Mock Test-Path { $true }
+                Mock Get-OllamaModelRoot { 'C:\OllamaModels' }
+                Mock Invoke-RestMethod {
+                    [pscustomobject]@{ version = '0.40.24' }
+                }
+                Mock Start-OllamaControl {
+                    throw 'control must not start for wrong production identity'
+                }
+
+                {
+                    Invoke-HipOllamaBenchmark `
+                        -Model 'glm-ocr:q8_0' -Context 2048 -Predict 128 `
+                        -Warmups 1 -Runs 1 `
+                        -Hip71Root 'C:\Program Files\AMD\ROCm\7.1' `
+                        -Hip72Root 'C:\Program Files\AMD\ROCm\7.2' `
+                        -Hip71Port 43171 -Hip72Port 43172 `
+                        -OutDir (Join-Path $TestDrive 'identity')
+                } | Should -Throw -ExpectedMessage '*0.40.25*0.40.24*'
+                Should -Invoke Start-OllamaControl -Times 0 -Exactly
+            }
+
+            It 'validates the strict baseline before launching any controls' {
+                Invoke-FunctionFromScript 'Test-HipBenchmarkConfiguration'
+                Invoke-FunctionFromScript 'Get-OllamaModelRoot'
+                Invoke-FunctionFromScript 'Get-OllamaPortListeners'
+                Invoke-FunctionFromScript 'Assert-OllamaPortAvailable'
+                Invoke-FunctionFromScript 'Assert-OllamaVersion'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                Invoke-FunctionFromScript 'Start-OllamaControl'
+                Invoke-FunctionFromScript 'Invoke-HipOllamaBenchmark'
+                $baselinePath = Join-Path $TestDrive `
+                    'wrong-baseline-preflight.json'
+                New-TestCompleteBenchmarkResult -Baseline `
+                    -PowerShellVersion '7.7.0' |
+                    ConvertTo-Json -Depth 20 |
+                    Set-Content -LiteralPath $baselinePath
+                Mock Test-Path { $true }
+                Mock Get-OllamaModelRoot { 'C:\OllamaModels' }
+                Mock Assert-OllamaPortAvailable {}
+                Mock Invoke-RestMethod {
+                    [pscustomobject]@{ version = '0.40.25' }
+                }
+                Mock Start-OllamaControl {}
+
+                {
+                    Invoke-HipOllamaBenchmark `
+                        -Model 'glm-ocr:q8_0' -Context 2048 -Predict 128 `
+                        -Warmups 1 -Runs 7 `
+                        -Hip71Root 'C:\Program Files\AMD\ROCm\7.1' `
+                        -Hip72Root 'C:\Program Files\AMD\ROCm\7.2' `
+                        -Hip71Port 43171 -Hip72Port 43172 `
+                        -BaselineResult $baselinePath -ReleaseGate `
+                        -OutDir (Join-Path $TestDrive 'baseline-preflight')
+                } | Should -Throw -ExpectedMessage '*7.6.11 baseline*'
+                Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+                Should -Invoke Start-OllamaControl -Times 0 -Exactly
+            }
+
             It 'cleans both recorded controls and verifies production after failure' {
                 Invoke-FunctionFromScript 'Test-HipBenchmarkConfiguration'
                 Invoke-FunctionFromScript 'Get-OllamaModelRoot'
+                Invoke-FunctionFromScript 'Get-OllamaPortListeners'
+                Invoke-FunctionFromScript 'Assert-OllamaPortAvailable'
+                Invoke-FunctionFromScript 'Assert-OllamaVersion'
                 Invoke-FunctionFromScript 'Start-OllamaControl'
                 Invoke-FunctionFromScript 'Invoke-OllamaBenchmarkCycle'
                 Invoke-FunctionFromScript 'Stop-OllamaModel'
@@ -641,6 +1225,9 @@ Describe 'Ollama HIP benchmark orchestration' {
 Describe 'Ollama control process lifecycle' {
     It 'cleans the started control and rethrows its original health failure' {
         Invoke-FunctionFromScript 'Copy-OllamaEnvironment'
+        Invoke-FunctionFromScript 'Get-OllamaPortListeners'
+        Invoke-FunctionFromScript 'Assert-OllamaPortAvailable'
+        Invoke-FunctionFromScript 'Assert-OllamaVersion'
         Invoke-FunctionFromScript 'Wait-OllamaHealthy'
         Invoke-FunctionFromScript 'Stop-OllamaControl'
         Invoke-FunctionFromScript 'Start-OllamaControl'
@@ -661,7 +1248,9 @@ Describe 'Ollama control process lifecycle' {
             {
                 Start-OllamaControl -HipRoot 'C:\ROCm\7.1' `
                     -Port 43118 -ModelRoot 'C:\OllamaModels'
-            } | Should -Throw -ExpectedMessage '*sentinel health failure*'
+            } | Should -Throw -ExpectedMessage (
+                '*sentinel health failure*sentinel cleanup failure*'
+            )
 
             Should -Invoke Stop-OllamaControl -Times 1 -Exactly
             $capture.StopProcess.Id | Should -Be $capture.HealthProcess.Id

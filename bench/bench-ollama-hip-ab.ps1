@@ -9,7 +9,8 @@ param(
     [int]$Hip71Port = 11436,
     [int]$Hip72Port = 11437,
     [string]$BaselineResult = '',
-    [string]$OutDir = ''
+    [string]$OutDir = '',
+    [switch]$ReleaseGate
 )
 
 function Get-BenchmarkSummary {
@@ -23,8 +24,8 @@ function Get-BenchmarkSummary {
         ($values[$mid - 1] + $values[$mid]) / 2
     }
     return [pscustomobject]@{
-        Median = [math]::Round($median, 2)
-        Mean = [math]::Round(($values | Measure-Object -Average).Average, 2)
+        Median = $median
+        Mean = ($values | Measure-Object -Average).Average
         Min = $values[0]
         Max = $values[-1]
         Runs = $values.Count
@@ -58,7 +59,17 @@ function Compare-BenchmarkArms {
 }
 
 function Test-OllamaHipModules {
-    param([Parameter(Mandatory)][object[]]$Modules)
+    param(
+        [Parameter(Mandatory)][string]$OllamaExecutable,
+        [Parameter(Mandatory)][object[]]$Modules
+    )
+    if ([string]::IsNullOrWhiteSpace($OllamaExecutable) -or
+        -not [IO.Path]::IsPathRooted($OllamaExecutable)) {
+        throw "Ollama executable path must be absolute: $OllamaExecutable"
+    }
+    $bundleRoot = Join-Path (Split-Path -Parent $OllamaExecutable) `
+        'lib\ollama\rocm_v7_1'
+    $bundleRoot = [IO.Path]::GetFullPath($bundleRoot).TrimEnd('\')
     $compute = @($Modules | Where-Object {
         $_.ModuleName -match '^(ggml-hip|libhipblas|libhipblaslt|rocblas)\.dll$'
     })
@@ -66,11 +77,39 @@ function Test-OllamaHipModules {
         @('ggml-hip.dll','libhipblas.dll','libhipblaslt.dll','rocblas.dll') |
             Where-Object { $name = $_; -not ($compute.ModuleName -contains $name) }
     )
-    $wrong = @($compute | Where-Object { $_.FileName -notmatch '\\rocm_v7_1\\' })
+    $wrong = @($compute | Where-Object {
+        $expected = [IO.Path]::GetFullPath(
+            (Join-Path $bundleRoot $_.ModuleName)
+        )
+        $actual = try {
+            [IO.Path]::GetFullPath([string]$_.FileName)
+        } catch {
+            ''
+        }
+        -not [string]::Equals(
+            $actual,
+            $expected,
+            [StringComparison]::OrdinalIgnoreCase
+        )
+    })
     $driver = @($Modules | Where-Object { $_.ModuleName -eq 'amdhip64_7.dll' })
+    $systemDriver = Join-Path $env:SystemRoot 'System32\amdhip64_7.dll'
+    $bundledDriver = Join-Path $bundleRoot 'amdhip64_7.dll'
     $driverUnexpected = @($driver | Where-Object {
-        $_.FileName -notmatch '\\Windows\\System32\\amdhip64_7\.dll$' -and
-        $_.FileName -notmatch '\\Ollama\\lib\\ollama\\rocm_v7_1\\amdhip64_7\.dll$'
+        $actual = try {
+            [IO.Path]::GetFullPath([string]$_.FileName)
+        } catch {
+            ''
+        }
+        -not [string]::Equals(
+            $actual,
+            $systemDriver,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -and -not [string]::Equals(
+            $actual,
+            $bundledDriver,
+            [StringComparison]::OrdinalIgnoreCase
+        )
     })
     [string[]]$wrongPaths = @(
         $wrong | ForEach-Object { [string]$_.FileName }
@@ -84,6 +123,29 @@ function Test-OllamaHipModules {
         Missing = $missing
         WrongPaths = $wrongPaths
         UnexpectedDriverPaths = $unexpectedDriverPaths
+        ExpectedBundleRoot = $bundleRoot
+    }
+}
+
+function Assert-OllamaVersion {
+    param(
+        [Parameter(Mandatory)][object]$Response,
+        [Parameter(Mandatory)][string]$Endpoint
+    )
+    $expected = '0.40.25'
+    $actual = [string]$Response.version
+    if ($actual -cne $expected) {
+        throw (
+            "Ollama identity at $Endpoint must be $expected; got " +
+            "'$actual'."
+        )
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        Endpoint = $Endpoint
+        ExpectedVersion = $expected
+        Version = $actual
     }
 }
 
@@ -103,6 +165,36 @@ function Copy-OllamaEnvironment {
     }
 }
 
+function Get-OllamaPortListeners {
+    param([Parameter(Mandatory)][int]$Port)
+    @(
+        Get-NetTCPConnection -ErrorAction Stop | Where-Object {
+            $_.State -eq 'Listen' -and [int]$_.LocalPort -eq $Port
+        }
+    )
+}
+
+function Assert-OllamaPortAvailable {
+    param([Parameter(Mandatory)][int]$Port)
+    $listeners = @(Get-OllamaPortListeners -Port $Port)
+    if ($listeners.Count -gt 0) {
+        $owners = @(
+            $listeners | Select-Object -ExpandProperty OwningProcess -Unique |
+                Sort-Object
+        )
+        throw (
+            "Ollama spare port $Port is unavailable; listener PID " +
+            ($owners -join ', ')
+        )
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        Port = $Port
+        ListenerProcessIds = @()
+    }
+}
+
 function Wait-OllamaHealthy {
     param(
         [Parameter(Mandatory)][int]$Port,
@@ -113,12 +205,30 @@ function Wait-OllamaHealthy {
         if ($Process.HasExited) {
             throw "Ollama control exited with $($Process.ExitCode) before port $Port became healthy"
         }
-        try {
-            $null = Invoke-RestMethod "http://127.0.0.1:$Port/api/version" -TimeoutSec 2
-            return
-        } catch {
-            Start-Sleep -Milliseconds 500
+        $listeners = @(Get-OllamaPortListeners -Port $Port)
+        if ($listeners.Count -gt 0) {
+            $owners = @(
+                $listeners |
+                    Select-Object -ExpandProperty OwningProcess -Unique
+            )
+            if ($owners.Count -ne 1 -or
+                [int]$owners[0] -ne [int]$Process.Id) {
+                throw (
+                    "Ollama listener on port $Port is owned by PID " +
+                    ($owners -join ', ') +
+                    "; expected control PID $($Process.Id)"
+                )
+            }
+            try {
+                $response = Invoke-RestMethod `
+                    "http://127.0.0.1:$Port/api/version" -TimeoutSec 2
+                return $response
+            } catch {
+                Start-Sleep -Milliseconds 500
+                continue
+            }
         }
+        Start-Sleep -Milliseconds 500
     }
     throw "Ollama control on port $Port did not become healthy"
 }
@@ -132,8 +242,14 @@ function Start-OllamaControl {
     if ($Port -eq 11434) {
         throw 'Production endpoint http://127.0.0.1:11434 cannot be used as an isolated control'
     }
+    Assert-OllamaPortAvailable -Port $Port | Out-Null
     $psi = [Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe"
+    $ollamaExecutable =
+        Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
+    if (-not (Test-Path -LiteralPath $ollamaExecutable -PathType Leaf)) {
+        throw "Ollama executable not found: $ollamaExecutable"
+    }
+    $psi.FileName = $ollamaExecutable
     $psi.Arguments = 'serve'
     $psi.UseShellExecute = $false
     Copy-OllamaEnvironment -StartInfo $psi
@@ -145,16 +261,27 @@ function Start-OllamaControl {
     $psi.Environment['PATH'] = "$HipRoot\bin;$HipRoot\lib;" + $env:PATH
     $process = [Diagnostics.Process]::Start($psi)
     try {
-        Wait-OllamaHealthy -Port $Port -Process $process
+        $version = Wait-OllamaHealthy -Port $Port -Process $process
+        Assert-OllamaVersion -Response $version `
+            -Endpoint "http://127.0.0.1:$Port" | Out-Null
     } catch {
-        $healthError = $_
+        $failures = [Collections.Generic.List[string]]::new()
+        $failures.Add("Ollama health failure: $($_.Exception.Message)")
         try {
             Stop-OllamaControl -Process $process
-        } finally {
-            throw $healthError
+        } catch {
+            $failures.Add(
+                "Ollama health cleanup failure: $($_.Exception.Message)"
+            )
         }
+        throw ($failures -join '; ')
     }
-    return [pscustomobject]@{ Process = $process; Base = "http://127.0.0.1:$Port" }
+    return [pscustomobject]@{
+        Process = $process
+        Base = "http://127.0.0.1:$Port"
+        OllamaVersion = [string]$version.version
+        ExecutablePath = $ollamaExecutable
+    }
 }
 
 function Invoke-OllamaGenerate {
@@ -175,13 +302,36 @@ function Invoke-OllamaGenerate {
         keep_alive = '60s'
         options = @{ num_ctx = $Context; num_predict = $Predict; temperature = 0; seed = $Seed }
     } | ConvertTo-Json -Depth 5
+    $requestClock = [Diagnostics.Stopwatch]::StartNew()
     $r = Invoke-RestMethod "$Base/api/generate" -Method Post -Body $body `
         -ContentType 'application/json' -TimeoutSec 300
+    $requestClock.Stop()
+    [long]$evalCount = $r.eval_count
+    [long]$evalDuration = $r.eval_duration
+    [long]$totalDuration = $r.total_duration
+    if ($evalCount -ne $Predict) {
+        throw (
+            "Ollama EvalCount $evalCount must equal Predict $Predict"
+        )
+    }
+    if ($evalDuration -le 0) {
+        throw "Ollama response has invalid eval_duration: $evalDuration"
+    }
+    if ($totalDuration -lt $evalDuration) {
+        throw (
+            "Ollama response total_duration $totalDuration is less than " +
+            "eval_duration $evalDuration"
+        )
+    }
     return [pscustomobject]@{
-        TokensPerSec = [math]::Round($r.eval_count / ($r.eval_duration / 1e9), 2)
-        EvalCount = $r.eval_count
-        EvalMs = [math]::Round($r.eval_duration / 1e6, 1)
-        LoadMs = [math]::Round($r.load_duration / 1e6, 1)
+        TokensPerSec = [double]$evalCount / ([double]$evalDuration / 1e9)
+        EvalCount = $evalCount
+        Predict = $Predict
+        EvalMs = [double]$evalDuration / 1e6
+        LoadMs = [double]$r.load_duration / 1e6
+        TotalWallMs = [double]$totalDuration / 1e6
+        RestWallMs = [double]($totalDuration - $evalDuration) / 1e6
+        RequestWallMs = $requestClock.Elapsed.TotalMilliseconds
     }
 }
 
@@ -284,10 +434,13 @@ function Test-HipBenchmarkConfiguration {
     param(
         [Parameter(Mandatory)][int]$Hip71Port,
         [Parameter(Mandatory)][int]$Hip72Port,
+        [string]$Model = 'glm-ocr:q8_0',
         [int]$Warmups = 1,
         [int]$Runs = 7,
         [int]$Context = 2048,
-        [int]$Predict = 128
+        [int]$Predict = 128,
+        [AllowEmptyString()][string]$BaselineResult = '',
+        [switch]$ReleaseGate
     )
     if ($Hip71Port -eq 11434 -or $Hip72Port -eq 11434) {
         throw 'Production endpoint http://127.0.0.1:11434 cannot be used as an isolated control'
@@ -303,6 +456,28 @@ function Test-HipBenchmarkConfiguration {
     }
     if ($Context -lt 1 -or $Predict -lt 1) {
         throw 'Context and predict limits must both be positive'
+    }
+    if ($ReleaseGate) {
+        if ($Model -cne 'glm-ocr:q8_0') {
+            throw (
+                "Release gate requires model 'glm-ocr:q8_0'; got '$Model'"
+            )
+        }
+        if ($Context -ne 2048) {
+            throw "Release gate requires Context 2048; got $Context"
+        }
+        if ($Predict -ne 128) {
+            throw "Release gate requires Predict 128; got $Predict"
+        }
+        if ($Warmups -ne 1) {
+            throw "Release gate requires warmup count 1; got $Warmups"
+        }
+        if ($Runs -ne 7) {
+            throw "Release gate requires exactly 7 pairs; got $Runs"
+        }
+        if ([string]::IsNullOrWhiteSpace($BaselineResult)) {
+            throw 'Release gate requires a PowerShell 7.6.11 baseline result'
+        }
     }
 }
 
@@ -347,13 +522,16 @@ function Get-OllamaControlEvidence {
     param(
         [Parameter(Mandatory)][string]$Base,
         [Parameter(Mandatory)][int]$ParentProcessId,
-        [Parameter(Mandatory)][string]$Model
+        [Parameter(Mandatory)][string]$Model,
+        [Parameter(Mandatory)][string]$OllamaExecutable,
+        [Parameter(Mandatory)][string]$OllamaVersion
     )
     if ($Base -eq 'http://127.0.0.1:11434') {
         throw 'Production endpoint http://127.0.0.1:11434 cannot be used for benchmark evidence'
     }
     $runner = Get-OllamaRunnerModules -ParentProcessId $ParentProcessId
-    $moduleVerdict = Test-OllamaHipModules -Modules $runner.Modules
+    $moduleVerdict = Test-OllamaHipModules `
+        -OllamaExecutable $OllamaExecutable -Modules $runner.Modules
     $processState = Invoke-RestMethod -Uri "$Base/api/ps" -TimeoutSec 10
     $modelState = @($processState.models | Where-Object {
         $_.model -eq $Model -or $_.name -eq $Model
@@ -364,8 +542,10 @@ function Get-OllamaControlEvidence {
         0
     }
     $modelPass = $null -ne $modelState -and $sizeVram -gt 0
+    $identityPass = $OllamaVersion -ceq '0.40.25' -and
+        -not [string]::IsNullOrWhiteSpace($OllamaExecutable)
     return [pscustomobject]@{
-        Pass = $moduleVerdict.Pass -and $modelPass
+        Pass = $moduleVerdict.Pass -and $modelPass -and $identityPass
         Endpoint = $Base
         ParentProcessId = $ParentProcessId
         RunnerPid = $runner.RunnerPid
@@ -375,6 +555,8 @@ function Get-OllamaControlEvidence {
             ''
         }
         ExpectedModel = $Model
+        OllamaVersion = $OllamaVersion
+        ExecutablePath = $OllamaExecutable
         SizeVram = $sizeVram
         Modules = @($runner.Modules)
         ModuleVerdict = $moduleVerdict
@@ -398,7 +580,9 @@ function Invoke-OllamaBenchmarkRequest {
         -Base $Control.Base -Model $Model -Context $Context `
         -Predict $Predict -Seed $Seed
     $evidence = Get-OllamaControlEvidence `
-        -Base $Control.Base -ParentProcessId $Control.Process.Id -Model $Model
+        -Base $Control.Base -ParentProcessId $Control.Process.Id `
+        -Model $Model -OllamaExecutable $Control.ExecutablePath `
+        -OllamaVersion $Control.OllamaVersion
     return [pscustomobject]@{
         Phase = $Phase
         Pair = $Pair
@@ -409,8 +593,12 @@ function Invoke-OllamaBenchmarkRequest {
         Seed = $Seed
         TokensPerSec = $metrics.TokensPerSec
         EvalCount = $metrics.EvalCount
+        Predict = $metrics.Predict
         EvalMs = $metrics.EvalMs
         LoadMs = $metrics.LoadMs
+        TotalWallMs = $metrics.TotalWallMs
+        RestWallMs = $metrics.RestWallMs
+        RequestWallMs = $metrics.RequestWallMs
         Evidence = $evidence
     }
 }
@@ -462,11 +650,216 @@ function Invoke-OllamaBenchmarkCycle {
     }
 }
 
+function Assert-HipBenchmarkResultContract {
+    param(
+        [Parameter(Mandatory)][object]$Result,
+        [switch]$RequirePowershellComparison,
+        [AllowEmptyString()][string]$RequiredPowershellVersion = ''
+    )
+    $metadata = @(
+        'PowershellVersion',
+        'OllamaVersion',
+        'Model',
+        'Context',
+        'Predict',
+        'Warmups',
+        'Hip71',
+        'Hip72',
+        'Comparison',
+        'WarmupRuns',
+        'Runs',
+        'AllRequests',
+        'ModuleChecks',
+        'ProductionVersionInitial',
+        'ProductionVersionFinal',
+        'ProductionEndpointFinal'
+    )
+    foreach ($name in $metadata) {
+        if ($null -eq $Result.PSObject.Properties[$name]) {
+            throw "Release-gate result has no complete $name metadata"
+        }
+    }
+    if ($Result.OllamaVersion -cne '0.40.25' -or
+        $Result.ProductionVersionInitial -cne '0.40.25' -or
+        $Result.ProductionVersionFinal -cne '0.40.25') {
+        throw (
+            'Release-gate result has incomplete Ollama 0.40.25 identity ' +
+            'metadata'
+        )
+    }
+    if ($null -eq $Result.Comparison.PSObject.Properties['Pass'] -or
+        $Result.Comparison.Pass -ne $true) {
+        throw 'Release-gate baseline HIP comparison must PASS'
+    }
+    if ($Result.Model -cne 'glm-ocr:q8_0' -or
+        [int]$Result.Context -ne 2048 -or
+        [int]$Result.Predict -ne 128 -or
+        [int]$Result.Warmups -ne 1) {
+        throw (
+            'Release-gate result metadata is not the required ' +
+            'glm-ocr:q8_0 2K/128 one-warmup protocol'
+        )
+    }
+    if (-not [string]::IsNullOrWhiteSpace($RequiredPowershellVersion) -and
+        [string]$Result.PowershellVersion -cne $RequiredPowershellVersion) {
+        throw (
+            "Release-gate requires a PowerShell 7.6.11 baseline; got " +
+            "'$($Result.PowershellVersion)'"
+        )
+    }
+    if ([int]$Result.Hip71.Runs -ne 7 -or
+        [int]$Result.Hip72.Runs -ne 7) {
+        throw 'Release-gate result must contain exactly 7 pairs per arm'
+    }
+    if ([double]$Result.Hip71.Median -le 0 -or
+        [double]$Result.Hip72.Median -le 0) {
+        throw 'Release-gate result medians must be positive'
+    }
+    if (@($Result.WarmupRuns).Count -ne 2 -or
+        @($Result.Runs).Count -ne 14 -or
+        @($Result.AllRequests).Count -ne 16) {
+        throw (
+            'Release-gate result must contain complete evidence for exactly ' +
+            '16 requests'
+        )
+    }
+    if (@($Result.ModuleChecks).Count -ne 16) {
+        throw (
+            'Release-gate result must contain 16 complete module checks'
+        )
+    }
+    if ($null -eq $Result.ProductionEndpointFinal.PSObject.Properties[
+            'models'
+        ] -or @($Result.ProductionEndpointFinal.models | Where-Object {
+            $_.model -eq $Result.Model -or $_.name -eq $Result.Model
+        }).Count -gt 0) {
+        throw (
+            'Release-gate production endpoint evidence is incomplete or ' +
+            'retained the benchmark model'
+        )
+    }
+    $warmupRows = @($Result.WarmupRuns)
+    $measuredRows = @($Result.Runs)
+    if (@($warmupRows | Where-Object Arm -eq 'Hip71').Count -ne 1 -or
+        @($warmupRows | Where-Object Arm -eq 'Hip72').Count -ne 1 -or
+        @($measuredRows | Where-Object Arm -eq 'Hip71').Count -ne 7 -or
+        @($measuredRows | Where-Object Arm -eq 'Hip72').Count -ne 7) {
+        throw 'Release-gate result does not contain balanced arm evidence'
+    }
+    for ($pair = 1; $pair -le 7; $pair++) {
+        $pairRows = @($measuredRows | Where-Object Pair -eq $pair)
+        if ($pairRows.Count -ne 2 -or
+            @($pairRows.Position | Sort-Object -Unique).Count -ne 2 -or
+            @($pairRows.Arm | Sort-Object -Unique).Count -ne 2) {
+            throw "Release-gate pair $pair is not complete"
+        }
+    }
+
+    $requestMetadata = @(
+        'Phase', 'Pair', 'Position', 'Arm', 'Endpoint', 'ControlProcessId',
+        'Seed', 'TokensPerSec', 'EvalCount', 'EvalMs', 'LoadMs',
+        'TotalWallMs', 'RestWallMs', 'RequestWallMs', 'Evidence'
+    )
+    $requestIndex = 0
+    foreach ($request in @($Result.AllRequests)) {
+        $requestIndex++
+        foreach ($name in $requestMetadata) {
+            if ($null -eq $request.PSObject.Properties[$name]) {
+                throw (
+                    "Release-gate request $requestIndex $name must be complete"
+                )
+            }
+        }
+        if ([int]$request.EvalCount -ne 128 -or
+            [int]$request.ControlProcessId -le 0 -or
+            [double]$request.TokensPerSec -le 0 -or
+            [double]$request.TotalWallMs -le 0 -or
+            [double]$request.RestWallMs -lt 0 -or
+            [double]$request.RequestWallMs -le 0) {
+            throw (
+                "Release-gate request $requestIndex has invalid complete " +
+                'metrics'
+            )
+        }
+        $evidence = $request.Evidence
+        foreach ($name in @(
+            'Pass', 'Endpoint', 'RunnerPid', 'Model', 'ExpectedModel',
+            'SizeVram', 'OllamaVersion', 'ExecutablePath',
+            'ModuleVerdict', 'Modules'
+        )) {
+            if ($null -eq $evidence.PSObject.Properties[$name]) {
+                throw (
+                    "Release-gate request $requestIndex evidence $name " +
+                    'must be complete'
+                )
+            }
+        }
+        if ($evidence.Pass -ne $true -or
+            $evidence.Model -cne 'glm-ocr:q8_0' -or
+            $evidence.ExpectedModel -cne 'glm-ocr:q8_0' -or
+            [long]$evidence.SizeVram -le 0 -or
+            $evidence.OllamaVersion -cne '0.40.25' -or
+            [string]::IsNullOrWhiteSpace(
+                [string]$evidence.ExecutablePath
+            ) -or
+            $evidence.ModuleVerdict.Pass -ne $true -or
+            @($evidence.Modules).Count -eq 0) {
+            throw (
+                "Release-gate request $requestIndex evidence is incomplete"
+            )
+        }
+        if ($evidence.Endpoint -cne $request.Endpoint) {
+            throw (
+                "Release-gate request $requestIndex endpoint evidence " +
+                'does not match the request'
+            )
+        }
+    }
+
+    foreach ($check in @($Result.ModuleChecks)) {
+        foreach ($name in @(
+            'Phase', 'Pair', 'Position', 'Arm', 'Endpoint', 'RunnerPid',
+            'Model', 'ExpectedModel', 'SizeVram', 'OllamaVersion',
+            'ExecutablePath', 'Pass', 'ModuleVerdict', 'Modules'
+        )) {
+            if ($null -eq $check.PSObject.Properties[$name]) {
+                throw (
+                    "Release-gate module check $name must be complete"
+                )
+            }
+        }
+        if ($check.Pass -ne $true -or
+            $check.ModuleVerdict.Pass -ne $true -or
+            $check.OllamaVersion -cne '0.40.25') {
+            throw 'Release-gate module checks are not complete'
+        }
+    }
+
+    if ($RequirePowershellComparison) {
+        if ([string]::IsNullOrWhiteSpace(
+                [string]$Result.BaselineResult
+            ) -or $null -eq $Result.PowershellComparison -or
+            [string]$Result.PowershellComparison.BaselinePowerShellVersion `
+                -cne '7.6.11') {
+            throw (
+                'Release-gate requires a complete PowerShell 7.6.11 baseline'
+            )
+        }
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        RequestCount = @($Result.AllRequests).Count
+        ModuleCheckCount = @($Result.ModuleChecks).Count
+    }
+}
+
 function Get-PowerShellBenchmarkComparison {
     param(
         [AllowEmptyString()][string]$BaselineResult = '',
         [Parameter(Mandatory)][string]$CurrentPowerShellVersion,
-        [Parameter(Mandatory)][decimal]$CandidateMedian
+        [Parameter(Mandatory)][decimal]$CandidateMedian,
+        [switch]$ReleaseGate
     )
     if ([string]::IsNullOrWhiteSpace($BaselineResult)) {
         return $null
@@ -475,9 +868,16 @@ function Get-PowerShellBenchmarkComparison {
         throw "Baseline result does not exist: $BaselineResult"
     }
     $baseline = Get-Content -LiteralPath $BaselineResult -Raw | ConvertFrom-Json
+    if ($ReleaseGate) {
+        Assert-HipBenchmarkResultContract -Result $baseline `
+            -RequiredPowershellVersion '7.6.11' | Out-Null
+    }
     $baselineVersion = [string]$baseline.PowershellVersion
     if ([string]::IsNullOrWhiteSpace($baselineVersion)) {
         throw "Baseline result has no PowershellVersion: $BaselineResult"
+    }
+    if ($ReleaseGate -and $baselineVersion -cne '7.6.11') {
+        throw "Release gate requires a PowerShell 7.6.11 baseline: $BaselineResult"
     }
     if ($baselineVersion -eq $CurrentPowerShellVersion) {
         throw "Baseline must use a different PowerShell version: $BaselineResult"
@@ -528,6 +928,14 @@ function Write-OllamaBenchmarkReport {
     $minimumRatio = [math]::Round(
         [double]$Result.Comparison.MinimumRatio * 100, 2
     )
+    $hip71Median = [math]::Round([double]$Result.Hip71.Median, 2)
+    $hip71Mean = [math]::Round([double]$Result.Hip71.Mean, 2)
+    $hip71Min = [math]::Round([double]$Result.Hip71.Min, 2)
+    $hip71Max = [math]::Round([double]$Result.Hip71.Max, 2)
+    $hip72Median = [math]::Round([double]$Result.Hip72.Median, 2)
+    $hip72Mean = [math]::Round([double]$Result.Hip72.Mean, 2)
+    $hip72Min = [math]::Round([double]$Result.Hip72.Min, 2)
+    $hip72Max = [math]::Round([double]$Result.Hip72.Max, 2)
     $lines = @(
         '# Ollama HIP 7.1 / 7.2 A/B benchmark',
         '',
@@ -535,12 +943,13 @@ function Write-OllamaBenchmarkReport {
         "- Ollama: **$($Result.OllamaVersion)**",
         "- Model: **$($Result.Model)**",
         "- Context / predict: **$($Result.Context)** / **$($Result.Predict)**",
+        "- Release gate: **$(if ($Result.ReleaseGate) { 'STRICT' } else { 'standard' })**",
         "- HIP regression floor: **$minimumRatio%**",
         '',
         '| Arm | Runs | Median tok/s | Mean tok/s | Min tok/s | Max tok/s | Delta vs HIP 7.1 | Module paths |',
         '|---|---:|---:|---:|---:|---:|---:|---|',
-        "| HIP 7.1 | $($Result.Hip71.Runs) | $($Result.Hip71.Median) | $($Result.Hip71.Mean) | $($Result.Hip71.Min) | $($Result.Hip71.Max) | - | $hip71Verdict ($hip71PassedCount/$hip71CheckCount) |",
-        "| HIP 7.2 | $($Result.Hip72.Runs) | $($Result.Hip72.Median) | $($Result.Hip72.Mean) | $($Result.Hip72.Min) | $($Result.Hip72.Max) | $delta% | $hip72Verdict ($hip72PassedCount/$hip72CheckCount) |",
+        "| HIP 7.1 | $($Result.Hip71.Runs) | $hip71Median | $hip71Mean | $hip71Min | $hip71Max | - | $hip71Verdict ($hip71PassedCount/$hip71CheckCount) |",
+        "| HIP 7.2 | $($Result.Hip72.Runs) | $hip72Median | $hip72Mean | $hip72Min | $hip72Max | $delta% | $hip72Verdict ($hip72PassedCount/$hip72CheckCount) |",
         '',
         '## No-regression verdict',
         '',
@@ -572,7 +981,8 @@ function Write-OllamaBenchmarkReport {
         '',
         '## Evidence',
         '',
-        '- Module paths require every compute DLL to load from `rocm_v7_1`.',
+        '- Module paths require every compute DLL under the launched Ollama executable''s canonical `lib\ollama\rocm_v7_1`.',
+        '- Raw request total, rest, and measured wall time are recorded in `results.json`.',
         "- HIP 7.1 checks: **$hip71Verdict** ($hip71CheckCount)",
         "- HIP 7.2 checks: **$hip72Verdict** ($hip72CheckCount)",
         '- GPU evidence is captured from `/api/ps` as `size_vram` for every request.',
@@ -598,18 +1008,41 @@ function Invoke-HipOllamaBenchmark {
         [int]$Hip71Port = 11436,
         [int]$Hip72Port = 11437,
         [string]$BaselineResult = '',
-        [string]$OutDir = ''
+        [string]$OutDir = '',
+        [switch]$ReleaseGate
     )
     $productionEndpoint = 'http://127.0.0.1:11434'
     Test-HipBenchmarkConfiguration `
         -Hip71Port $Hip71Port -Hip72Port $Hip72Port `
-        -Warmups $Warmups -Runs $Runs -Context $Context -Predict $Predict
+        -Model $Model -Warmups $Warmups -Runs $Runs `
+        -Context $Context -Predict $Predict `
+        -BaselineResult $BaselineResult -ReleaseGate:$ReleaseGate
     foreach ($root in @($Hip71Root, $Hip72Root)) {
         if (-not (Test-Path -LiteralPath $root -PathType Container)) {
             throw "HIP root does not exist: $root"
         }
     }
     $modelRoot = Get-OllamaModelRoot
+    $powershellVersion = $PSVersionTable.PSVersion.ToString()
+    if ($ReleaseGate) {
+        if (-not (Test-Path -LiteralPath $BaselineResult -PathType Leaf)) {
+            throw (
+                "Release-gate PowerShell 7.6.11 baseline result does not " +
+                "exist: $BaselineResult"
+            )
+        }
+        $releaseBaseline = Get-Content -LiteralPath $BaselineResult -Raw |
+            ConvertFrom-Json
+        Assert-HipBenchmarkResultContract -Result $releaseBaseline `
+            -RequiredPowershellVersion '7.6.11' | Out-Null
+        if ([string]$releaseBaseline.PowershellVersion -ceq
+            $powershellVersion) {
+            throw (
+                "Release gate requires a different PowerShell 7.6.11 " +
+                "baseline than candidate $powershellVersion"
+            )
+        }
+    }
     $resolvedOutDir = if ([string]::IsNullOrWhiteSpace($OutDir)) {
         Join-Path $PSScriptRoot (
             "results\hip-ab-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
@@ -617,9 +1050,13 @@ function Invoke-HipOllamaBenchmark {
     } else {
         $OutDir
     }
-    $powershellVersion = $PSVersionTable.PSVersion.ToString()
-    $productionVersion = Invoke-RestMethod `
+    foreach ($port in @($Hip71Port, $Hip72Port)) {
+        Assert-OllamaPortAvailable -Port $port | Out-Null
+    }
+    $productionVersionResponse = Invoke-RestMethod `
         -Uri "$productionEndpoint/api/version" -TimeoutSec 10
+    $productionVersion = Assert-OllamaVersion `
+        -Response $productionVersionResponse -Endpoint $productionEndpoint
     $hip71Control = $null
     $hip72Control = $null
     $cycles = $null
@@ -647,7 +1084,8 @@ function Invoke-HipOllamaBenchmark {
         $powershellComparison = Get-PowerShellBenchmarkComparison `
             -BaselineResult $BaselineResult `
             -CurrentPowerShellVersion $powershellVersion `
-            -CandidateMedian $hip72Summary.Median
+            -CandidateMedian $hip72Summary.Median `
+            -ReleaseGate:$ReleaseGate
     } catch {
         $runFailure = $_
     } finally {
@@ -677,6 +1115,8 @@ function Invoke-HipOllamaBenchmark {
     try {
         $productionVersionFinal = Invoke-RestMethod `
             -Uri "$productionEndpoint/api/version" -TimeoutSec 10
+        $productionVersionFinal = Assert-OllamaVersion `
+            -Response $productionVersionFinal -Endpoint $productionEndpoint
         $productionEndpointFinal = Invoke-RestMethod `
             -Uri "$productionEndpoint/api/ps" -TimeoutSec 10
     } catch {
@@ -708,6 +1148,8 @@ function Invoke-HipOllamaBenchmark {
             Model = $_.Evidence.Model
             ExpectedModel = $_.Evidence.ExpectedModel
             SizeVram = $_.Evidence.SizeVram
+            ExecutablePath = $_.Evidence.ExecutablePath
+            OllamaVersion = $_.Evidence.OllamaVersion
             Pass = $_.Evidence.Pass
             ModuleVerdict = $_.Evidence.ModuleVerdict
             Modules = @($_.Evidence.Modules)
@@ -715,7 +1157,8 @@ function Invoke-HipOllamaBenchmark {
     })
     $result = [pscustomobject]@{
         PowershellVersion = $powershellVersion
-        OllamaVersion = $productionVersion.version
+        OllamaVersion = $productionVersion.Version
+        ReleaseGate = [bool]$ReleaseGate
         Model = $Model
         Context = $Context
         Predict = $Predict
@@ -725,10 +1168,13 @@ function Invoke-HipOllamaBenchmark {
         Hip72 = $hip72Summary
         Comparison = $comparison
         PowershellComparison = $powershellComparison
+        WarmupRuns = @($cycles.Warmups)
         Runs = @($cycles.Runs)
+        AllRequests = @($cycles.AllRequests)
         ModuleChecks = $moduleChecks
+        ProductionVersionInitial = $productionVersion.Version
         ProductionEndpointFinal = $productionEndpointFinal
-        ProductionVersionFinal = $productionVersionFinal.version
+        ProductionVersionFinal = $productionVersionFinal.Version
     }
     $paths = Write-OllamaBenchmarkReport -Result $result -OutDir $resolvedOutDir
 
@@ -748,6 +1194,17 @@ function Invoke-HipOllamaBenchmark {
     if ($powershellComparison -and -not $powershellComparison.Pass) {
         $gateFailures += 'PowerShell 7.7.1 Ollama regression exceeds 5%'
     }
+    if ($ReleaseGate) {
+        try {
+            Assert-HipBenchmarkResultContract -Result $result `
+                -RequirePowershellComparison | Out-Null
+        } catch {
+            $gateFailures += (
+                "Release-gate metadata/evidence contract failed: " +
+                $_.Exception.Message
+            )
+        }
+    }
     if ($gateFailures.Count -gt 0) {
         throw ($gateFailures -join '; ') + "; results: $($paths.Json)"
     }
@@ -765,5 +1222,6 @@ if ($MyInvocation.InvocationName -ne '.') {
         -Warmups $Warmups -Runs $Runs `
         -Hip71Root $Hip71Root -Hip72Root $Hip72Root `
         -Hip71Port $Hip71Port -Hip72Port $Hip72Port `
-        -BaselineResult $BaselineResult -OutDir $OutDir
+        -BaselineResult $BaselineResult -OutDir $OutDir `
+        -ReleaseGate:$ReleaseGate
 }

@@ -19,6 +19,215 @@ function Assert-PowerShellArchive {
     }
 }
 
+function Assert-PowerShellScriptIntegrity {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ExpectedSha256,
+        [Parameter(Mandatory)][string]$Name
+    )
+    if ($ExpectedSha256 -notmatch '^[0-9A-Fa-f]{64}$') {
+        throw "$Name expected SHA256 is not a 64-character digest."
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "$Name not found as a regular file: $Path"
+    }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "$Name is a reparse point: $Path"
+    }
+    if ($item.Attributes -band [IO.FileAttributes]::Directory) {
+        throw "$Name is not a regular file: $Path"
+    }
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    if (-not [string]::Equals(
+            $actual,
+            $ExpectedSha256,
+            [StringComparison]::OrdinalIgnoreCase
+        )) {
+        throw (
+            "$Name SHA256 mismatch. Expected $ExpectedSha256, got $actual"
+        )
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        Path = $Path
+        Sha256 = $actual
+        Name = $Name
+    }
+}
+
+function Assert-PowerShellExtractionInventory {
+    param(
+        [Parameter(Mandatory)][string]$ArchivePath,
+        [Parameter(Mandatory)][string]$ExtractPath
+    )
+    if (-not (Test-Path -LiteralPath $ArchivePath -PathType Leaf)) {
+        throw "PowerShell archive not found: $ArchivePath"
+    }
+    if (-not (Test-Path -LiteralPath $ExtractPath -PathType Container)) {
+        throw "PowerShell extraction directory not found: $ExtractPath"
+    }
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem `
+        -ErrorAction Stop
+    $extractFullPath = [IO.Path]::GetFullPath($ExtractPath).TrimEnd('\')
+    $expectedFiles = [Collections.Generic.Dictionary[string, object]]::new(
+        [StringComparer]::OrdinalIgnoreCase
+    )
+    $expectedDirectories =
+        [Collections.Generic.HashSet[string]]::new(
+            [StringComparer]::OrdinalIgnoreCase
+        )
+    $archive = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $relative = ([string]$entry.FullName).Replace('/', '\')
+            $isDirectory = $entry.FullName.EndsWith('/')
+            $relative = $relative.TrimEnd('\')
+            if ($relative.StartsWith('\') -or
+                $relative -match '^[A-Za-z]:' -or
+                @($relative -split '\\') -contains '..' -or
+                @($relative -split '\\') -contains '') {
+                throw (
+                    "PowerShell archive contains an unsafe entry: " +
+                    $entry.FullName
+                )
+            }
+            if ([string]::IsNullOrWhiteSpace($relative)) {
+                continue
+            }
+            $candidate = [IO.Path]::GetFullPath(
+                (Join-Path $extractFullPath $relative)
+            )
+            if (-not $candidate.StartsWith(
+                    "$extractFullPath\",
+                    [StringComparison]::OrdinalIgnoreCase
+                )) {
+                throw (
+                    "PowerShell archive entry escapes the extraction root: " +
+                    $entry.FullName
+                )
+            }
+            if ($isDirectory) {
+                $null = $expectedDirectories.Add($relative)
+                continue
+            }
+            if ($expectedFiles.ContainsKey($relative)) {
+                throw "PowerShell archive contains duplicate entry: $relative"
+            }
+            $expectedFiles.Add(
+                $relative,
+                [pscustomobject]@{
+                    RelativePath = $relative
+                    Length = [long]$entry.Length
+                }
+            )
+            $parent = Split-Path -Path $relative -Parent
+            while (-not [string]::IsNullOrWhiteSpace($parent)) {
+                $null = $expectedDirectories.Add($parent)
+                $parent = Split-Path -Path $parent -Parent
+            }
+        }
+    } finally {
+        $archive.Dispose()
+    }
+
+    $actualFiles =
+        [Collections.Generic.Dictionary[string, object]]::new(
+            [StringComparer]::OrdinalIgnoreCase
+        )
+    $actualDirectories =
+        [Collections.Generic.HashSet[string]]::new(
+            [StringComparer]::OrdinalIgnoreCase
+        )
+    $items = @(Get-PowerShellUpgradeTreeItem -Path $ExtractPath)
+    foreach ($item in $items | Where-Object {
+            -not [string]::Equals(
+                [IO.Path]::GetFullPath($_.FullName).TrimEnd('\'),
+                $extractFullPath,
+                [StringComparison]::OrdinalIgnoreCase
+            )
+        }) {
+        $relative = [IO.Path]::GetFullPath($item.FullName).Substring(
+            $extractFullPath.Length + 1
+        )
+        if ($item.Attributes -band [IO.FileAttributes]::Directory) {
+            $null = $actualDirectories.Add($relative)
+        } else {
+            $actualFiles[$relative] = [pscustomobject]@{
+                RelativePath = $relative
+                Length = [long]$item.Length
+            }
+        }
+    }
+
+    $missingFiles = @(
+        $expectedFiles.Keys | Where-Object {
+            -not $actualFiles.ContainsKey($_)
+        } | Sort-Object
+    )
+    $extraFiles = @(
+        $actualFiles.Keys | Where-Object {
+            -not $expectedFiles.ContainsKey($_)
+        } | Sort-Object
+    )
+    $missingDirectories = @(
+        $expectedDirectories | Where-Object {
+            -not $actualDirectories.Contains($_)
+        } | Sort-Object
+    )
+    $extraDirectories = @(
+        $actualDirectories | Where-Object {
+            -not $expectedDirectories.Contains($_)
+        } | Sort-Object
+    )
+    $lengthMismatches = @(
+        $expectedFiles.Keys | Where-Object {
+            $actualFiles.ContainsKey($_) -and
+            $actualFiles[$_].Length -ne $expectedFiles[$_].Length
+        } | Sort-Object
+    )
+    if ($missingFiles.Count -or $extraFiles.Count -or
+        $missingDirectories.Count -or $extraDirectories.Count -or
+        $lengthMismatches.Count) {
+        $details = [Collections.Generic.List[string]]::new()
+        if ($missingFiles.Count) {
+            $details.Add("missing files: $($missingFiles -join ', ')")
+        }
+        if ($extraFiles.Count) {
+            $details.Add("extra files: $($extraFiles -join ', ')")
+        }
+        if ($missingDirectories.Count) {
+            $details.Add(
+                "missing directories: $($missingDirectories -join ', ')"
+            )
+        }
+        if ($extraDirectories.Count) {
+            $details.Add(
+                "extra directories: $($extraDirectories -join ', ')"
+            )
+        }
+        if ($lengthMismatches.Count) {
+            $details.Add(
+                "length mismatches: $($lengthMismatches -join ', ')"
+            )
+        }
+        throw (
+            'PowerShell extraction inventory does not match the ZIP: ' +
+            ($details -join '; ')
+        )
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        ArchivePath = $ArchivePath
+        ExtractPath = $ExtractPath
+        FileCount = $expectedFiles.Count
+        DirectoryCount = $expectedDirectories.Count
+    }
+}
+
 function Assert-MicrosoftSignature {
     param([Parameter(Mandatory)][string]$Path)
     $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
@@ -37,6 +246,45 @@ function Assert-MicrosoftSignature {
     }
 }
 
+function Assert-PowerShellHostFiles {
+    param([Parameter(Mandatory)][string]$ExecutablePath)
+    $root = Split-Path -Parent $ExecutablePath
+    $requiredNames = @(
+        'pwsh.dll',
+        'System.Management.Automation.dll',
+        'Microsoft.PowerShell.ConsoleHost.dll',
+        'hostfxr.dll',
+        'hostpolicy.dll'
+    )
+    $results = [Collections.Generic.List[object]]::new()
+    foreach ($name in $requiredNames) {
+        $path = Join-Path $root $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw (
+                "PowerShell required host DLL is missing from " +
+                "${root}: $name"
+            )
+        }
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "PowerShell required host DLL is a reparse point: $path"
+        }
+        $signature = Assert-MicrosoftSignature -Path $path
+        $results.Add([pscustomobject]@{
+            Name = $name
+            Path = $path
+            Status = $signature.Status
+            SignerSubject = $signature.SignerSubject
+        })
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        ExecutablePath = $ExecutablePath
+        Files = @($results)
+    }
+}
+
 function Assert-PowerShellExecutable {
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -49,6 +297,7 @@ function Assert-PowerShellExecutable {
     $containingRoot = Split-Path -Parent $Path
     Assert-PowerShellUpgradeTreeSecurity -Path $containingRoot `
         -AllowProgramFilesAcls | Out-Null
+    Assert-PowerShellHostFiles -ExecutablePath $Path | Out-Null
     $signature = Assert-MicrosoftSignature -Path $Path
     $version = (
         & $Path -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' |
@@ -76,6 +325,58 @@ function Test-PowerShellAdministrator {
     $principal.IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator
     )
+}
+
+function Assert-PowerShellRootIdle {
+    param([Parameter(Mandatory)][string]$ActiveRoot)
+    Assert-PowerShellUpgradePath -Path $ActiveRoot `
+        -ExpectedPath 'C:\Program Files\PowerShell\7' `
+        -Name 'ActiveRoot' | Out-Null
+    $root = [IO.Path]::GetFullPath($ActiveRoot).TrimEnd('\')
+    $rootPrefix = "$root\"
+    $activeProcesses = @(
+        Get-CimInstance Win32_Process -ErrorAction Stop |
+            Where-Object {
+                if ([string]::IsNullOrWhiteSpace(
+                        [string]$_.ExecutablePath
+                    )) {
+                    return $false
+                }
+                try {
+                    $path = [IO.Path]::GetFullPath(
+                        [string]$_.ExecutablePath
+                    ).TrimEnd('\')
+                } catch {
+                    return $false
+                }
+                [string]::Equals(
+                    $path,
+                    $root,
+                    [StringComparison]::OrdinalIgnoreCase
+                ) -or $path.StartsWith(
+                    $rootPrefix,
+                    [StringComparison]::OrdinalIgnoreCase
+                )
+            }
+    )
+    if ($activeProcesses.Count -gt 0) {
+        $processes = @(
+            $activeProcesses | ForEach-Object {
+                "PID $($_.ProcessId) ($($_.ExecutablePath))"
+            }
+        )
+        throw (
+            "PowerShell active root '$ActiveRoot' is in use by " +
+            "$($processes -join ', '); refuse active process " +
+            "PID $($activeProcesses[0].ProcessId) beneath the active root."
+        )
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        ActiveRoot = $ActiveRoot
+        ActiveProcessCount = 0
+    }
 }
 
 function Assert-PowerShellUpgradePath {
@@ -520,6 +821,7 @@ function Assert-StagedPowerShell {
     $containingRoot = Split-Path -Parent $Path
     Assert-PowerShellUpgradeTreeSecurity -Path $containingRoot `
         -AllowProgramFilesAcls | Out-Null
+    Assert-PowerShellHostFiles -ExecutablePath $Path | Out-Null
     $signature = Assert-MicrosoftSignature -Path $Path
     $version = (
         & $Path -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' |
@@ -550,6 +852,7 @@ function Restore-PowerShellSwap {
     if (-not (Test-Path -LiteralPath $BackupRoot -PathType Container)) {
         throw "PowerShell backup directory not found: $BackupRoot"
     }
+    Assert-PowerShellRootIdle -ActiveRoot $ActiveRoot | Out-Null
     if (Test-Path -LiteralPath $ActiveRoot) {
         Remove-Item -LiteralPath $ActiveRoot -Recurse -Force -ErrorAction Stop
     }
@@ -583,6 +886,7 @@ function Invoke-PowerShellSwap {
     if (-not (Test-Path -LiteralPath $StagedRoot -PathType Container)) {
         throw "Staged PowerShell directory not found: $StagedRoot"
     }
+    Assert-PowerShellRootIdle -ActiveRoot $ActiveRoot | Out-Null
 
     $activeExistedBefore = Test-Path -LiteralPath $ActiveRoot -ErrorAction Stop
     try {

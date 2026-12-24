@@ -30,6 +30,49 @@ Describe 'Assert-PowerShellArchive' {
     }
 }
 
+Describe 'Assert-PowerShellExtractionInventory' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+    }
+
+    It 'accepts an extracted tree that exactly matches the ZIP file inventory' {
+        $source = Join-Path $TestDrive 'inventory-source'
+        $nested = Join-Path $source 'runtime'
+        New-Item $nested -ItemType Directory -Force | Out-Null
+        Set-Content (Join-Path $source 'pwsh.exe') 'host'
+        Set-Content (Join-Path $nested 'host.dll') 'dll'
+        $archive = Join-Path $TestDrive 'inventory.zip'
+        Compress-Archive -Path (Join-Path $source '*') `
+            -DestinationPath $archive
+        $extract = Join-Path $TestDrive 'inventory-extract'
+        Expand-Archive -LiteralPath $archive -DestinationPath $extract
+
+        $result = Assert-PowerShellExtractionInventory `
+            -ArchivePath $archive -ExtractPath $extract
+
+        $result.Success | Should -BeTrue
+        $result.FileCount | Should -Be 2
+    }
+
+    It 'rejects files in the extracted tree that are absent from the ZIP' {
+        $source = Join-Path $TestDrive 'inventory-extra-source'
+        New-Item $source -ItemType Directory -Force | Out-Null
+        Set-Content (Join-Path $source 'pwsh.exe') 'host'
+        $archive = Join-Path $TestDrive 'inventory-extra.zip'
+        Compress-Archive -Path (Join-Path $source '*') `
+            -DestinationPath $archive
+        $extract = Join-Path $TestDrive 'inventory-extra-extract'
+        Expand-Archive -LiteralPath $archive -DestinationPath $extract
+        Set-Content (Join-Path $extract 'unexpected.dll') 'extra'
+
+        {
+            Assert-PowerShellExtractionInventory `
+                -ArchivePath $archive -ExtractPath $extract
+        } | Should -Throw -ExpectedMessage '*unexpected.dll*'
+    }
+}
+
 Describe 'Assert-MicrosoftSignature' {
     BeforeEach {
         $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -67,11 +110,78 @@ Describe 'Assert-MicrosoftSignature' {
     }
 }
 
+Describe 'Assert-PowerShellScriptIntegrity' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+    }
+
+    It 'accepts a regular file with the pinned SHA256' {
+        $path = Join-Path $TestDrive 'apply.ps1'
+        Set-Content -LiteralPath $path -Value 'Write-Output "trusted"'
+        $sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+
+        $result = Assert-PowerShellScriptIntegrity -Path $path `
+            -ExpectedSha256 $sha256 -Name 'SourceApplyScript'
+
+        $result.Success | Should -BeTrue
+        $result.Sha256 | Should -Be $sha256
+    }
+
+    It 'rejects a file whose SHA256 differs from the pinned source' {
+        $path = Join-Path $TestDrive 'apply-tampered.ps1'
+        Set-Content -LiteralPath $path -Value 'Write-Output "tampered"'
+
+        {
+            Assert-PowerShellScriptIntegrity -Path $path `
+                -ExpectedSha256 ('0' * 64) -Name 'SourceApplyScript'
+        } | Should -Throw -ExpectedMessage '*SHA256 mismatch*'
+    }
+
+    It 'rejects a reparse point before trusting its hash' {
+        $path = Join-Path $TestDrive 'apply-reparse.ps1'
+        $script:reparseScriptPath = $path
+        Set-Content -LiteralPath $path -Value 'Write-Output "linked"'
+        Mock Get-Item {
+            [pscustomobject]@{
+                FullName = $path
+                Attributes = [IO.FileAttributes]::Archive -bor `
+                    [IO.FileAttributes]::ReparsePoint
+            }
+        } -ParameterFilter {
+            $LiteralPath -eq $script:reparseScriptPath
+        }
+        $script:scriptHashCalled = $false
+        Mock Get-FileHash {
+            $script:scriptHashCalled = $true
+            throw 'hash must not run for a reparse point'
+        } -ParameterFilter {
+            $LiteralPath -eq $script:reparseScriptPath
+        }
+
+        {
+            Assert-PowerShellScriptIntegrity -Path $path `
+                -ExpectedSha256 ('0' * 64) -Name 'DestinationApplyScript'
+        } | Should -Throw -ExpectedMessage '*reparse point*'
+        $script:scriptHashCalled | Should -BeFalse
+    }
+}
+
 Describe 'Assert-PowerShellExecutable' {
     BeforeEach {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
         Mock Assert-PowerShellUpgradeTreeSecurity {}
+        foreach ($name in @(
+            'pwsh.dll',
+            'System.Management.Automation.dll',
+            'Microsoft.PowerShell.ConsoleHost.dll',
+            'hostfxr.dll',
+            'hostpolicy.dll'
+        )) {
+            Set-Content -LiteralPath (Join-Path $TestDrive $name) `
+                -Value 'signed host dependency'
+        }
     }
 
     It 'returns a result for a signed executable with the expected version' {
@@ -138,6 +248,97 @@ Set-Content -LiteralPath '$marker' -Value 'executed'
         Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
             -ParameterFilter { $Path -eq $TestDrive }
         Should -Invoke Assert-MicrosoftSignature -Times 0 -Exactly
+    }
+
+    It 'validates every required signed host DLL before execution' {
+        $path = Join-Path $TestDrive 'signed-pwsh.ps1'
+        @'
+param([switch]$NoProfile, [string]$Command)
+'7.6.11'
+'@ | Set-Content -LiteralPath $path -Encoding utf8
+        foreach ($name in @(
+            'pwsh.dll',
+            'System.Management.Automation.dll',
+            'Microsoft.PowerShell.ConsoleHost.dll',
+            'hostfxr.dll',
+            'hostpolicy.dll'
+        )) {
+            Set-Content -LiteralPath (Join-Path $TestDrive $name) `
+                -Value 'signed host dependency'
+        }
+        Mock Assert-MicrosoftSignature {
+            [pscustomobject]@{
+                Status = 'Valid'
+                SignerSubject = 'CN=Microsoft Corporation'
+            }
+        }
+
+        Assert-PowerShellExecutable -Path $path -ExpectedVersion '7.6.11' |
+            Out-Null
+
+        Should -Invoke Assert-MicrosoftSignature -Times 6 -Exactly
+    }
+
+    It 'rejects a missing required host DLL before execution' {
+        $path = Join-Path $TestDrive 'missing-host-pwsh.ps1'
+        $marker = Join-Path $TestDrive 'missing-host-executed.txt'
+        Remove-Item -LiteralPath (Join-Path $TestDrive 'hostfxr.dll') `
+            -Force
+        @"
+param([switch]`$NoProfile, [string]`$Command)
+Set-Content -LiteralPath '$marker' -Value 'executed'
+'7.6.11'
+"@ | Set-Content -LiteralPath $path -Encoding utf8
+        Mock Assert-MicrosoftSignature {
+            [pscustomobject]@{
+                Status = 'Valid'
+                SignerSubject = 'CN=Microsoft Corporation'
+            }
+        }
+
+        {
+            Assert-PowerShellExecutable -Path $path `
+                -ExpectedVersion '7.6.11'
+        } | Should -Throw -ExpectedMessage '*required host DLL*'
+        Test-Path -LiteralPath $marker | Should -BeFalse
+    }
+}
+
+Describe 'Assert-PowerShellRootIdle' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        Mock Assert-PowerShellUpgradePath {}
+    }
+
+    It 'rejects a process whose executable is beneath the active root' {
+        $activeRoot = 'C:\Program Files\PowerShell\7'
+        Mock Get-CimInstance {
+            [pscustomobject]@{
+                ProcessId = 7711
+                Name = 'pwsh.exe'
+                ExecutablePath = "$activeRoot\pwsh.exe"
+            }
+        }
+
+        {
+            Assert-PowerShellRootIdle -ActiveRoot $activeRoot
+        } | Should -Throw -ExpectedMessage '*PID 7711*active root*'
+    }
+
+    It 'allows processes outside the active root' {
+        Mock Get-CimInstance {
+            [pscustomobject]@{
+                ProcessId = 7712
+                Name = 'pwsh.exe'
+                ExecutablePath = 'C:\Portable\pwsh.exe'
+            }
+        }
+
+        {
+            Assert-PowerShellRootIdle `
+                -ActiveRoot 'C:\Program Files\PowerShell\7'
+        } | Should -Not -Throw
     }
 }
 
@@ -747,6 +948,16 @@ Describe 'Assert-StagedPowerShell' {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
         Mock Assert-PowerShellUpgradeTreeSecurity {}
+        foreach ($name in @(
+            'pwsh.dll',
+            'System.Management.Automation.dll',
+            'Microsoft.PowerShell.ConsoleHost.dll',
+            'hostfxr.dll',
+            'hostpolicy.dll'
+        )) {
+            Set-Content -LiteralPath (Join-Path $TestDrive $name) `
+                -Value 'signed host dependency'
+        }
     }
 
     It 'returns a structured result for a signed exact 7.7.1 verifier' {
@@ -773,6 +984,7 @@ param([switch]$NoProfile, [string]$Command)
         $result.Version | Should -Be '7.7.1'
         $result.SignatureStatus | Should -Be 'Valid'
         $result.SignerSubject | Should -Be 'CN=Microsoft Corporation'
+        Should -Invoke Assert-MicrosoftSignature -Times 6 -Exactly
         Should -Invoke Assert-MicrosoftSignature -Times 1 -Exactly `
             -ParameterFilter { $Path -eq $stagedPath }
     }
@@ -820,6 +1032,34 @@ Set-Content -LiteralPath '$marker' -Value 'executed'
             -ParameterFilter { $Path -eq $TestDrive }
         Should -Invoke Assert-MicrosoftSignature -Times 0 -Exactly
     }
+
+    It 'validates every required host DLL before executing staged PowerShell' {
+        $stagedPath = Join-Path $TestDrive 'staged-signed-pwsh.ps1'
+        @'
+param([switch]$NoProfile, [string]$Command)
+'7.7.1'
+'@ | Set-Content -LiteralPath $stagedPath -Encoding utf8
+        foreach ($name in @(
+            'pwsh.dll',
+            'System.Management.Automation.dll',
+            'Microsoft.PowerShell.ConsoleHost.dll',
+            'hostfxr.dll',
+            'hostpolicy.dll'
+        )) {
+            Set-Content -LiteralPath (Join-Path $TestDrive $name) `
+                -Value 'signed host dependency'
+        }
+        Mock Assert-MicrosoftSignature {
+            [pscustomobject]@{
+                Status = 'Valid'
+                SignerSubject = 'CN=Microsoft Corporation'
+            }
+        }
+
+        Assert-StagedPowerShell -Path $stagedPath | Out-Null
+
+        Should -Invoke Assert-MicrosoftSignature -Times 6 -Exactly
+    }
 }
 
 Describe 'Restore-PowerShellSwap' {
@@ -845,6 +1085,27 @@ Describe 'Restore-PowerShellSwap' {
         $result.BackupRoot | Should -Be $backup
         (Get-Content (Join-Path $active 'version.txt')) | Should -Be '7.6.11'
         Test-Path -LiteralPath $backup | Should -BeFalse
+    }
+
+    It 'refuses to restore while a process is running beneath the active root' {
+        $active = Join-Path $TestDrive 'Restore-locked\PowerShell\7'
+        $backup = Join-Path $TestDrive `
+            'Restore-locked\PowerShell\7.6.11-backup-20261224-120000009'
+        New-Item $active,$backup -ItemType Directory -Force | Out-Null
+        Mock Get-CimInstance {
+            [pscustomobject]@{
+                ProcessId = 7719
+                ExecutablePath = Join-Path $active 'pwsh.exe'
+            }
+        }
+        Mock Move-Item {}
+        Mock Remove-Item {}
+
+        {
+            Restore-PowerShellSwap -ActiveRoot $active -BackupRoot $backup
+        } | Should -Throw -ExpectedMessage '*active root*PID 7719*'
+        Should -Invoke Move-Item -Times 0 -Exactly
+        Should -Invoke Remove-Item -Times 0 -Exactly
     }
 }
 
@@ -1022,6 +1283,28 @@ Describe 'Invoke-PowerShellSwap' {
         (Get-Content (Join-Path $backup 'version.txt')) | Should -Be '7.6.11'
         (Get-Content (Join-Path $active 'version.txt')) | Should -Be 'broken'
     }
+
+    It 'refuses a swap while a process is running beneath the active root' {
+        $active = Join-Path $TestDrive 'PowerShell-process-lock\7'
+        $staged = Join-Path $TestDrive `
+            'PowerShell-process-lock\7.7.1-staged'
+        $backup = Join-Path $TestDrive `
+            'PowerShell-process-lock\7.6.11-backup-20261224-120000008'
+        New-Item $active,$staged -ItemType Directory -Force | Out-Null
+        Mock Get-CimInstance {
+            [pscustomobject]@{
+                ProcessId = 7718
+                ExecutablePath = Join-Path $active 'pwsh.exe'
+            }
+        }
+        Mock Move-Item {}
+
+        {
+            Invoke-PowerShellSwap -ActiveRoot $active `
+                -StagedRoot $staged -BackupRoot $backup -Verify { $true }
+        } | Should -Throw -ExpectedMessage '*active root*PID 7718*'
+        Should -Invoke Move-Item -Times 0 -Exactly
+    }
 }
 
 Describe 'PowerShell 7.7.1 stage manifest' {
@@ -1110,6 +1393,15 @@ Describe 'PowerShell 7.7.1 stage manifest' {
         Mock Expand-Archive {
             $events.Add('extract')
         }
+        Mock Assert-PowerShellExtractionInventory {
+            $events.Add('inventory')
+            [pscustomobject]@{
+                Success = $true
+                ArchivePath = $ArchivePath
+                ExtractPath = $ExtractPath
+                FileCount = 2
+            }
+        }
         Mock Assert-StagedPowerShell {
             $events.Add('validate')
             [pscustomobject]@{
@@ -1143,6 +1435,10 @@ Describe 'PowerShell 7.7.1 stage manifest' {
             Should -BeLessThan $events.IndexOf('hash')
         $events.IndexOf('hash') |
             Should -BeLessThan $events.IndexOf('extract')
+        $events.IndexOf('extract') |
+            Should -BeLessThan $events.IndexOf('inventory')
+        $events.IndexOf('inventory') |
+            Should -BeLessThan $events.IndexOf('validate')
         $events.IndexOf("secure:$extractPath") |
             Should -BeLessThan $events.IndexOf('validate')
         $events.IndexOf("assert:$extractPath") |
@@ -1164,6 +1460,11 @@ Describe 'PowerShell 7.7.1 stage manifest' {
             -ParameterFilter {
                 $LiteralPath -eq $archivePath -and
                 $DestinationPath -eq $extractPath
+            }
+        Should -Invoke Assert-PowerShellExtractionInventory -Times 1 -Exactly `
+            -ParameterFilter {
+                $ArchivePath -eq $archivePath -and
+                $ExtractPath -eq $extractPath
             }
         Should -Invoke Assert-StagedPowerShell -Times 1 -Exactly `
             -ParameterFilter { $Path -eq $pwshPath }
@@ -1195,6 +1496,25 @@ Describe 'PowerShell 7.7.1 stage manifest' {
                 [regex]::Escape($fixedCreated.ToString('o')) +
                 '"'
             )
+    }
+
+    It 'requires fresh extraction cleanup and exact ZIP inventory validation' {
+        $script = Get-Content -LiteralPath $StageScript -Raw
+
+        $script | Should -Match (
+            'Remove-Item\s+\$ExtractPath\s+-Recurse\s+-Force\s+' +
+            '-ErrorAction\s+Stop'
+        )
+        $script | Should -Match 'Assert-PowerShellExtractionInventory'
+        $inventoryPosition = $script.IndexOf(
+            'Assert-PowerShellExtractionInventory'
+        )
+        $validatePosition = $script.IndexOf(
+            'Assert-StagedPowerShell',
+            $inventoryPosition
+        )
+        $inventoryPosition | Should -BeGreaterOrEqual 0
+        $validatePosition | Should -BeGreaterThan $inventoryPosition
     }
 
     It 'does not create WorkRoot when the upgrade parent is insecure' {
@@ -1253,6 +1573,37 @@ Describe 'PowerShell 7.7.1 startup registration' {
         $text | Should -Match 'SYSTEM'
     }
 
+    It 'does not allow a missed startup task to run later' {
+        $text = Get-Content $RegisterScript -Raw
+
+        $text | Should -Not -Match 'StartWhenAvailable'
+    }
+
+    It 'pins and verifies both startup script sources and destinations' {
+        $text = Get-Content $RegisterScript -Raw
+
+        $text | Should -Match 'ExpectedCommonScriptSha256'
+        $text | Should -Match 'ExpectedApplyScriptSha256'
+        $text | Should -Match 'Assert-PowerShellScriptIntegrity'
+        ([regex]::Matches(
+            $text,
+            'Assert-PowerShellScriptIntegrity'
+        )).Count | Should -BeGreaterOrEqual 4
+    }
+
+    It 'pins hashes that exactly match the scripts copied to SYSTEM' {
+        $text = Get-Content $RegisterScript -Raw
+        $common = Get-FileHash -LiteralPath (
+            Join-Path $RepoRoot 'tools\powershell-771\common.ps1'
+        ) -Algorithm SHA256
+        $apply = Get-FileHash -LiteralPath (
+            Join-Path $RepoRoot 'tools\powershell-771\apply-powershell-771.ps1'
+        ) -Algorithm SHA256
+
+        $text | Should -Match ([regex]::Escape($common.Hash))
+        $text | Should -Match ([regex]::Escape($apply.Hash))
+    }
+
     It 'is dry-run by default and creates no task tools directory' {
         Mock New-Item {}
         Mock Copy-Item {}
@@ -1301,6 +1652,14 @@ Describe 'PowerShell 7.7.1 startup registration' {
         Mock Test-Path {
             $LiteralPath -in @($commonSource, $applySource)
         }
+        Mock Assert-PowerShellScriptIntegrity {
+            [pscustomobject]@{
+                Success = $true
+                Path = $Path
+                Sha256 = $ExpectedSha256
+                Name = $Name
+            }
+        }
         Mock New-Item {}
         Mock Remove-Item {}
         Mock Copy-Item {}
@@ -1330,8 +1689,14 @@ Describe 'PowerShell 7.7.1 startup registration' {
                 $taskRoot
             )
         $capture.TreePaths | Should -Be @($taskRoot)
-        Should -Invoke Copy-Item -Times 2 -Exactly `
-            -ParameterFilter { $Destination -eq $taskRoot }
+        Should -Invoke Copy-Item -Times 2 -Exactly
+        Should -Invoke Copy-Item -Times 1 -Exactly -ParameterFilter {
+            $Destination -eq (Join-Path $taskRoot 'common.ps1')
+        }
+        Should -Invoke Copy-Item -Times 1 -Exactly -ParameterFilter {
+            $Destination -eq (Join-Path $taskRoot 'apply-powershell-771.ps1')
+        }
+        Should -Invoke Assert-PowerShellScriptIntegrity -Times 4 -Exactly
         Should -Invoke Set-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
             -ParameterFilter { $Path -eq $taskRoot }
         Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
@@ -1744,5 +2109,41 @@ Describe 'PowerShell 7.7.1 rollback' {
             Should -Be '7.7.1'
         Should -Invoke Assert-PowerShellExecutable -Times 2 -Exactly `
             -ParameterFilter { $ExpectedVersion -eq '7.6.11' }
+    }
+
+    It 'refuses rollback from an active 7.x process tree' {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        $root = Join-Path $TestDrive 'rollback-process-lock\PowerShell'
+        $activeRoot = Join-Path $root '7'
+        $backupRoot = Join-Path $root `
+            '7.6.11-backup-20261224-140000000'
+        New-Item $activeRoot,$backupRoot -ItemType Directory -Force |
+            Out-Null
+        Set-Content (Join-Path $backupRoot 'pwsh.exe') 'backup'
+        Mock Get-CimInstance {
+            [pscustomobject]@{
+                ProcessId = 7717
+                ExecutablePath = Join-Path $activeRoot 'pwsh.exe'
+            }
+        }
+        Mock Assert-PowerShellUpgradePath {}
+        Mock Assert-PowerShellBackupRoot {}
+        Mock Assert-PowerShellExecutable {
+            [pscustomobject]@{
+                Success = $true
+                Path = $Path
+                Version = $ExpectedVersion
+            }
+        }
+        Mock Move-Item {}
+        Mock Copy-Item {}
+
+        {
+            & $RollbackScript -BackupRoot $backupRoot `
+                -ActiveRoot $activeRoot 2>&1
+        } | Should -Throw -ExpectedMessage '*active root*PID 7717*'
+        Should -Invoke Move-Item -Times 0 -Exactly
+        Should -Invoke Copy-Item -Times 0 -Exactly
     }
 }

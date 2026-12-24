@@ -20,6 +20,9 @@ $ExpectedSha256 = '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132
 $UpgradeRoot = 'C:\ProgramData\PowerShell-Upgrade'
 $ArchivePath = Join-Path $WorkRoot 'PowerShell-7.7.1-win-x64.zip'
 $ExtractPath = Join-Path $WorkRoot 'extract'
+Assert-PowerShellUpgradePath -Path $ExtractPath `
+    -ExpectedPath (Join-Path $ExpectedWorkRoot 'extract') `
+    -Name 'ExtractPath' | Out-Null
 
 "=== PowerShell 7.7.1 stage (dry-run: $(-not $Apply)) ==="
 if (-not $Apply) {
@@ -37,8 +40,15 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
     Invoke-WebRequest -Uri $DownloadUrl -OutFile $ArchivePath
 }
 Assert-PowerShellArchive -ArchivePath $ArchivePath -ExpectedSha256 $ExpectedSha256
-Remove-Item $ExtractPath -Recurse -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $ExtractPath) {
+    Remove-Item $ExtractPath -Recurse -Force -ErrorAction Stop
+}
+if (Test-Path -LiteralPath $ExtractPath) {
+    throw "Fresh extraction cleanup failed: $ExtractPath"
+}
 Expand-Archive -LiteralPath $ArchivePath -DestinationPath $ExtractPath
+Assert-PowerShellExtractionInventory -ArchivePath $ArchivePath `
+    -ExtractPath $ExtractPath | Out-Null
 Set-PowerShellUpgradeTreeSecurity -Path $ExtractPath | Out-Null
 Assert-PowerShellUpgradeTreeSecurity -Path $ExtractPath | Out-Null
 $pwsh = Join-Path $ExtractPath 'pwsh.exe'
