@@ -181,3 +181,35 @@ The four Ollama-bundled compute DLLs were then checked with
 `716CD3BC8C02361431A18F56F98C72DE88066103`.
 Ollama remains on that Authenticode-validated ROCm 7.1 bundle until Ollama
 ships a different backend.
+
+## 12. 2026-12-24 alternating HIP / PowerShell 7.6.11 benchmark
+
+The Task 3 harness ran under installed PowerShell 7.6.11 against two isolated
+Ollama controls on ports 11436 and 11437. It started the controls with system
+`HIP_PATH` / `ROCM_PATH` values for HIP 7.1 and HIP 7.2, respectively, retained
+the production endpoint on 11434, discarded one warm-up per arm, and measured
+seven paired requests per arm in order-balanced A/B sequence. The model was
+`glm-ocr:q8_0` with context 2048 and prediction limit 128.
+
+| Arm | Median tok/s | Mean tok/s | Min tok/s | Max tok/s |
+|---|---:|---:|---:|---:|
+| HIP 7.1 control | 357.27 | 355.87 | 349.62 | 362.92 |
+| HIP 7.2 control | 357.87 | 357.36 | 348.73 | 366.32 |
+
+HIP 7.2 / HIP 7.1 was **1.0017**, a **+0.17%** delta, so the run passed the
+95% no-regression floor. Every warm-up and measured request produced passing
+runner evidence: each control reported the requested model and
+`size_vram=1,237,665,709`. Both controls loaded `ggml-hip.dll`,
+`libhipblas.dll`, `libhipblaslt.dll`, and `rocblas.dll` from
+`C:\Users\cubecloud-io\AppData\Local\Programs\Ollama\lib\ollama\rocm_v7_1\`.
+The HIP driver runtime was
+`C:\WINDOWS\SYSTEM32\amdhip64_7.dll`. This confirms the system HIP selection
+did not retarget Ollama; the bundled `rocm_v7_1` compute modules remained in
+use for both arms.
+
+The production 11434 endpoint remained Ollama 0.40.25, answered after isolated
+control cleanup, and reported no test model loaded. The PowerShell comparison
+gate was intentionally not exercised because staged 7.7.1 is not available
+yet. The ignored baseline artifact is preserved at:
+
+`C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-7611-hip-baseline\results.json`
