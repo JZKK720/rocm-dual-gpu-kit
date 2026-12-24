@@ -522,4 +522,3 @@ Expected: all pass; 11434 version 0.40.25 and no loaded test model.
 - [ ] **Step 3: Do not remove backup automatically**
 
 Report the backup path and keep it until the user explicitly accepts cleanup.
-
