@@ -34,21 +34,39 @@ function Get-BenchmarkSummary {
 
 function Compare-BenchmarkArms {
     param(
-        [Parameter(Mandatory)][decimal]$ControlMedian,
-        [Parameter(Mandatory)][decimal]$CandidateMedian,
-        [decimal]$MinimumRatio = 0.95
+        [Parameter(Mandatory)][object]$ControlMedian,
+        [Parameter(Mandatory)][object]$CandidateMedian,
+        [object]$MinimumRatio = '0.95'
     )
-    # PowerShell 7.7 preserves binary tails when binding doubles to decimal.
     $culture = [Globalization.CultureInfo]::InvariantCulture
-    [decimal]$control = [decimal]::Parse(
-        ([double]$ControlMedian).ToString('R', $culture), $culture
-    )
-    [decimal]$candidate = [decimal]::Parse(
-        ([double]$CandidateMedian).ToString('R', $culture), $culture
-    )
-    [decimal]$minimumRatio = [decimal]::Parse(
-        ([double]$MinimumRatio).ToString('R', $culture), $culture
-    )
+    $toDecimal = {
+        param(
+            [Parameter(Mandatory)][object]$Value,
+            [Parameter(Mandatory)][string]$Name
+        )
+        $text = if ($Value -is [double]) {
+            ([double]$Value).ToString('R', $culture)
+        } elseif ($Value -is [single]) {
+            ([single]$Value).ToString('R', $culture)
+        } elseif ($Value -is [IFormattable]) {
+            ([IFormattable]$Value).ToString($null, $culture)
+        } else {
+            [string]$Value
+        }
+        [decimal]$parsed = 0
+        if (-not [decimal]::TryParse(
+                $text,
+                [Globalization.NumberStyles]::Float,
+                $culture,
+                [ref]$parsed
+            )) {
+            throw "$Name must be a finite decimal value: $Value"
+        }
+        return $parsed
+    }
+    [decimal]$control = & $toDecimal $ControlMedian 'ControlMedian'
+    [decimal]$candidate = & $toDecimal $CandidateMedian 'CandidateMedian'
+    [decimal]$minimumRatio = & $toDecimal $MinimumRatio 'MinimumRatio'
     [decimal]$ratio = if ($control -gt 0) { $candidate / $control } else { 0 }
     return [pscustomobject]@{
         Pass = $control -gt 0 -and $candidate -ge ($control * $minimumRatio)
@@ -656,6 +674,10 @@ function Assert-HipBenchmarkResultContract {
         [switch]$RequirePowershellComparison,
         [AllowEmptyString()][string]$RequiredPowershellVersion = ''
     )
+    if ($RequirePowershellComparison -and
+        [string]::IsNullOrWhiteSpace($RequiredPowershellVersion)) {
+        $RequiredPowershellVersion = '7.7.1'
+    }
     $metadata = @(
         'PowershellVersion',
         'OllamaVersion',
@@ -687,9 +709,58 @@ function Assert-HipBenchmarkResultContract {
             'metadata'
         )
     }
-    if ($null -eq $Result.Comparison.PSObject.Properties['Pass'] -or
-        $Result.Comparison.Pass -ne $true) {
-        throw 'Release-gate baseline HIP comparison must PASS'
+    $comparisonRole = if ($RequiredPowershellVersion -ceq '7.6.11') {
+        'baseline'
+    } else {
+        'candidate'
+    }
+    foreach ($name in @('Pass', 'Ratio', 'DeltaPercent', 'MinimumRatio')) {
+        if ($null -eq $Result.Comparison -or
+            $null -eq $Result.Comparison.PSObject.Properties[$name]) {
+            throw (
+                "Release-gate $comparisonRole HIP comparison $name " +
+                'metadata is incomplete'
+            )
+        }
+    }
+    $recalculatedComparison = Compare-BenchmarkArms `
+        -ControlMedian $Result.Hip71.Median `
+        -CandidateMedian $Result.Hip72.Median `
+        -MinimumRatio '0.95'
+    if (-not $recalculatedComparison.Pass) {
+        throw (
+            "Release-gate $comparisonRole HIP comparison must PASS when " +
+            'recalculated from Hip71/Hip72 medians at 0.95'
+        )
+    }
+    foreach ($name in @('Pass', 'Ratio', 'DeltaPercent', 'MinimumRatio')) {
+        $expected = $recalculatedComparison.$name
+        $actual = $Result.Comparison.$name
+        $matches = if ($name -eq 'Pass') {
+            $actual -is [bool] -and [bool]$actual -eq [bool]$expected
+        } else {
+            [Convert]::GetTypeCode($actual) -in @(
+                [TypeCode]::SByte,
+                [TypeCode]::Byte,
+                [TypeCode]::Int16,
+                [TypeCode]::UInt16,
+                [TypeCode]::Int32,
+                [TypeCode]::UInt32,
+                [TypeCode]::Int64,
+                [TypeCode]::UInt64,
+                [TypeCode]::Single,
+                [TypeCode]::Double,
+                [TypeCode]::Decimal
+            ) -and
+                [double]$actual -ceq [double]$expected
+        }
+        if (-not $matches) {
+            throw (
+                "Release-gate $comparisonRole HIP comparison $name " +
+                'metadata is inconsistent with Hip71/Hip72 medians and 0.95; ' +
+                'comparison must PASS'
+            )
+        }
     }
     if ($Result.Model -cne 'glm-ocr:q8_0' -or
         [int]$Result.Context -ne 2048 -or
@@ -703,8 +774,8 @@ function Assert-HipBenchmarkResultContract {
     if (-not [string]::IsNullOrWhiteSpace($RequiredPowershellVersion) -and
         [string]$Result.PowershellVersion -cne $RequiredPowershellVersion) {
         throw (
-            "Release-gate requires a PowerShell 7.6.11 baseline; got " +
-            "'$($Result.PowershellVersion)'"
+            "Release-gate requires a PowerShell $RequiredPowershellVersion " +
+            "$comparisonRole; got '$($Result.PowershellVersion)'"
         )
     }
     if ([int]$Result.Hip71.Runs -ne 7 -or
@@ -858,7 +929,7 @@ function Get-PowerShellBenchmarkComparison {
     param(
         [AllowEmptyString()][string]$BaselineResult = '',
         [Parameter(Mandatory)][string]$CurrentPowerShellVersion,
-        [Parameter(Mandatory)][decimal]$CandidateMedian,
+        [Parameter(Mandatory)][object]$CandidateMedian,
         [switch]$ReleaseGate
     )
     if ([string]::IsNullOrWhiteSpace($BaselineResult)) {
@@ -879,6 +950,12 @@ function Get-PowerShellBenchmarkComparison {
     if ($ReleaseGate -and $baselineVersion -cne '7.6.11') {
         throw "Release gate requires a PowerShell 7.6.11 baseline: $BaselineResult"
     }
+    if ($ReleaseGate -and $CurrentPowerShellVersion -cne '7.7.1') {
+        throw (
+            'Release gate requires a PowerShell 7.7.1 candidate; got ' +
+            "'$CurrentPowerShellVersion'"
+        )
+    }
     if ($baselineVersion -eq $CurrentPowerShellVersion) {
         throw "Baseline must use a different PowerShell version: $BaselineResult"
     }
@@ -886,7 +963,7 @@ function Get-PowerShellBenchmarkComparison {
         throw "Baseline result has no HIP 7.2 median: $BaselineResult"
     }
     $comparison = Compare-BenchmarkArms `
-        -ControlMedian ([decimal]$baseline.Hip72.Median) `
+        -ControlMedian $baseline.Hip72.Median `
         -CandidateMedian $CandidateMedian
     $comparison | Add-Member -NotePropertyName BaselinePowerShellVersion `
         -NotePropertyValue $baselineVersion
@@ -1035,6 +1112,12 @@ function Invoke-HipOllamaBenchmark {
             ConvertFrom-Json
         Assert-HipBenchmarkResultContract -Result $releaseBaseline `
             -RequiredPowershellVersion '7.6.11' | Out-Null
+        if ($powershellVersion -cne '7.7.1') {
+            throw (
+                'Release gate requires a PowerShell 7.7.1 candidate; got ' +
+                "'$powershellVersion'"
+            )
+        }
         if ([string]$releaseBaseline.PowershellVersion -ceq
             $powershellVersion) {
             throw (
@@ -1197,6 +1280,7 @@ function Invoke-HipOllamaBenchmark {
     if ($ReleaseGate) {
         try {
             Assert-HipBenchmarkResultContract -Result $result `
+                -RequiredPowershellVersion '7.7.1' `
                 -RequirePowershellComparison | Out-Null
         } catch {
             $gateFailures += (

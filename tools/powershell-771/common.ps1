@@ -19,6 +19,35 @@ function Assert-PowerShellArchive {
     }
 }
 
+function Get-PowerShellScriptCanonicalSha256 {
+    param(
+        [Parameter(Mandatory)][string]$Path
+    )
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    [byte[]]$canonical = [byte[]]::new($bytes.Length)
+    $canonicalLength = 0
+    for ($index = 0; $index -lt $bytes.Length; $index++) {
+        if ($bytes[$index] -eq 13 -and
+            $index + 1 -lt $bytes.Length -and
+            $bytes[$index + 1] -eq 10) {
+            continue
+        }
+        $canonical[$canonicalLength] = $bytes[$index]
+        $canonicalLength++
+    }
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha256.ComputeHash(
+            $canonical,
+            0,
+            $canonicalLength
+        )
+        return ([BitConverter]::ToString($digest)).Replace('-', '')
+    } finally {
+        $sha256.Dispose()
+    }
+}
+
 function Assert-PowerShellScriptIntegrity {
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -38,7 +67,7 @@ function Assert-PowerShellScriptIntegrity {
     if ($item.Attributes -band [IO.FileAttributes]::Directory) {
         throw "$Name is not a regular file: $Path"
     }
-    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    $actual = Get-PowerShellScriptCanonicalSha256 -Path $Path
     if (-not [string]::Equals(
             $actual,
             $ExpectedSha256,

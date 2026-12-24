@@ -16,9 +16,9 @@ $systemPwsh = Join-Path $env:SystemRoot `
     'System32\WindowsPowerShell\v1.0\powershell.exe'
 $applyScript = Join-Path $TaskRoot 'apply-powershell-771.ps1'
 $ExpectedCommonScriptSha256 =
-    'D60FE6094C2C21DEEC94731CE6338C231367F529BC2048F5748AF60854E53DED'
+    '493C692EF246599EFB333CF58048D6D2451D8EA9F20090E285D69C6EC26A390A'
 $ExpectedApplyScriptSha256 =
-    '1E0107CCE4AFB6BA565DB662A20041EFC72E6BA3DBF4B12EBC20E605ADCBF18E'
+    'B7B8D65BA6677ACC384F1DBEB2F15E18D18B7FFD57701733D92732C607DE78D0'
 
 "=== PowerShell 7.7.1 registration (dry-run: $(-not $Apply)) ==="
 "  Task name : $taskName"

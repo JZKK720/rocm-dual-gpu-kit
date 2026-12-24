@@ -247,6 +247,16 @@ Describe 'Ollama HIP benchmark statistics' {
             Should -BeFalse
     }
 
+    It 'does not round a double just below 95 percent up to the floor' {
+        Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+        $candidate = [double]94.99999999999999
+
+        (Compare-BenchmarkArms `
+                -ControlMedian 100 `
+                -CandidateMedian $candidate).Pass |
+            Should -BeFalse
+    }
+
     It 'rejects 7.2 below the five-percent floor' {
         Invoke-FunctionFromScript 'Compare-BenchmarkArms'
         (Compare-BenchmarkArms -ControlMedian 100 -CandidateMedian 94.9).Pass |
@@ -647,6 +657,7 @@ Describe 'Ollama HIP benchmark orchestration' {
             }
 
             It 'accepts complete request and evidence metadata in release gate' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
                 Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
 
                 {
@@ -656,7 +667,78 @@ Describe 'Ollama HIP benchmark orchestration' {
                 } | Should -Not -Throw
             }
 
+            It 'rejects a forged passing HIP comparison below the floor' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                $result = New-TestCompleteBenchmarkResult -Baseline `
+                    -PowerShellVersion '7.6.11'
+                $result.Hip72.Median = [double]94.99999999999999
+                $result.Comparison.Pass = $true
+                $result.Comparison.Ratio = 0.95
+                $result.Comparison.DeltaPercent = -5
+                $result.Comparison.MinimumRatio = 0.95
+
+                {
+                    Assert-HipBenchmarkResultContract -Result $result `
+                        -RequiredPowershellVersion '7.6.11'
+                } | Should -Throw -ExpectedMessage '*baseline*comparison*PASS*'
+            }
+
+            It 'rejects inconsistent HIP comparison metadata' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                foreach ($tamper in @(
+                    @{ Property = 'Ratio'; Value = 0.99 },
+                    @{ Property = 'DeltaPercent'; Value = -1 },
+                    @{ Property = 'MinimumRatio'; Value = 0.94 }
+                )) {
+                    $result = New-TestCompleteBenchmarkResult -Baseline `
+                        -PowerShellVersion '7.6.11'
+                    $result.Comparison.($tamper.Property) = $tamper.Value
+
+                    {
+                        Assert-HipBenchmarkResultContract -Result $result `
+                            -RequiredPowershellVersion '7.6.11'
+                    } | Should -Throw -ExpectedMessage (
+                        '*baseline*comparison*' + $tamper.Property +
+                        '*inconsistent*'
+                    )
+                }
+            }
+
+            It 'rejects nonnumeric HIP comparison metadata' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                $result = New-TestCompleteBenchmarkResult -Baseline `
+                    -PowerShellVersion '7.6.11'
+                $result.Hip72.Median = 100
+                $result.Comparison.Pass = $true
+                $result.Comparison.Ratio = $true
+                $result.Comparison.DeltaPercent = 0
+                $result.Comparison.MinimumRatio = 0.95
+
+                {
+                    Assert-HipBenchmarkResultContract -Result $result `
+                        -RequiredPowershellVersion '7.6.11'
+                } | Should -Throw -ExpectedMessage (
+                    '*baseline*comparison*Ratio*inconsistent*'
+                )
+            }
+
+            It 'requires a 7.7.1 PowerShell candidate in release gate' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                $result = New-TestCompleteBenchmarkResult `
+                    -PowerShellVersion '7.7.0'
+
+                {
+                    Assert-HipBenchmarkResultContract -Result $result `
+                        -RequirePowershellComparison
+                } | Should -Throw -ExpectedMessage '*7.7.1 candidate*'
+            }
+
             It 'rejects incomplete release-gate evidence' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
                 Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
                 $result = New-TestCompleteBenchmarkResult
                 $result.AllRequests[0].PSObject.Properties.Remove(
@@ -921,6 +1003,25 @@ Describe 'Ollama HIP benchmark orchestration' {
 
                 $comparison.Pass | Should -BeTrue
                 $comparison.BaselinePowerShellVersion | Should -Be '7.6.11'
+            }
+
+            It 'requires a 7.7.1 candidate for a strict baseline comparison' {
+                Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+                Invoke-FunctionFromScript 'Assert-HipBenchmarkResultContract'
+                Invoke-FunctionFromScript 'Get-PowerShellBenchmarkComparison'
+                $baselinePath = Join-Path $TestDrive `
+                    'wrong-candidate-release-baseline.json'
+                $baseline = New-TestCompleteBenchmarkResult -Baseline `
+                    -PowerShellVersion '7.6.11'
+                $baseline | ConvertTo-Json -Depth 20 |
+                    Set-Content -LiteralPath $baselinePath
+
+                {
+                    Get-PowerShellBenchmarkComparison `
+                        -BaselineResult $baselinePath `
+                        -CurrentPowerShellVersion '7.7.0' `
+                        -CandidateMedian 95 -ReleaseGate
+                } | Should -Throw -ExpectedMessage '*7.7.1 candidate*'
             }
 
             It 'rejects release baselines with incomplete evidence' {

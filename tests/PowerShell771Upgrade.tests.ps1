@@ -118,7 +118,8 @@ Describe 'Assert-PowerShellScriptIntegrity' {
 
     It 'accepts a regular file with the pinned SHA256' {
         $path = Join-Path $TestDrive 'apply.ps1'
-        Set-Content -LiteralPath $path -Value 'Write-Output "trusted"'
+        Set-Content -LiteralPath $path -Value 'Write-Output "trusted"' `
+            -NoNewline
         $sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
 
         $result = Assert-PowerShellScriptIntegrity -Path $path `
@@ -126,6 +127,53 @@ Describe 'Assert-PowerShellScriptIntegrity' {
 
         $result.Success | Should -BeTrue
         $result.Sha256 | Should -Be $sha256
+    }
+
+    It 'accepts LF and CRLF representations of the same script' {
+        $lfPath = Join-Path $TestDrive 'apply-lf.ps1'
+        $crlfPath = Join-Path $TestDrive 'apply-crlf.ps1'
+        $encoding = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText(
+            $lfPath,
+            "Write-Output 'trusted'`nWrite-Output 'still trusted'",
+            $encoding
+        )
+        [IO.File]::WriteAllText(
+            $crlfPath,
+            "Write-Output 'trusted'`r`nWrite-Output 'still trusted'",
+            $encoding
+        )
+        $expected = (Get-FileHash -LiteralPath $lfPath -Algorithm SHA256).Hash
+
+        {
+            Assert-PowerShellScriptIntegrity -Path $lfPath `
+                -ExpectedSha256 $expected -Name 'SourceApplyScript'
+            Assert-PowerShellScriptIntegrity -Path $crlfPath `
+                -ExpectedSha256 $expected -Name 'DestinationApplyScript'
+        } | Should -Not -Throw
+    }
+
+    It 'rejects non-line-ending changes under canonical hashing' {
+        $trustedPath = Join-Path $TestDrive 'canonical-trusted.ps1'
+        $tamperedPath = Join-Path $TestDrive 'canonical-tampered.ps1'
+        $encoding = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllText(
+            $trustedPath,
+            "Write-Output 'trusted'`n",
+            $encoding
+        )
+        [IO.File]::WriteAllText(
+            $tamperedPath,
+            "Write-Output 'tampered'`r`n",
+            $encoding
+        )
+        $expected = (Get-FileHash -LiteralPath $trustedPath `
+            -Algorithm SHA256).Hash
+
+        {
+            Assert-PowerShellScriptIntegrity -Path $tamperedPath `
+                -ExpectedSha256 $expected -Name 'DestinationApplyScript'
+        } | Should -Throw -ExpectedMessage '*SHA256 mismatch*'
     }
 
     It 'rejects a file whose SHA256 differs from the pinned source' {
@@ -152,11 +200,11 @@ Describe 'Assert-PowerShellScriptIntegrity' {
             $LiteralPath -eq $script:reparseScriptPath
         }
         $script:scriptHashCalled = $false
-        Mock Get-FileHash {
+        Mock Get-PowerShellScriptCanonicalSha256 {
             $script:scriptHashCalled = $true
             throw 'hash must not run for a reparse point'
         } -ParameterFilter {
-            $LiteralPath -eq $script:reparseScriptPath
+            $Path -eq $script:reparseScriptPath
         }
 
         {
@@ -1563,6 +1611,29 @@ Describe 'PowerShell 7.7.1 startup registration' {
     BeforeAll {
         $RepoRoot = Split-Path -Parent $PSScriptRoot
         $RegisterScript = Join-Path $RepoRoot 'tools\powershell-771\register-powershell-771.ps1'
+
+        function Get-TestCanonicalScriptHash {
+            param([Parameter(Mandatory)][string]$Path)
+
+            $bytes = [IO.File]::ReadAllBytes($Path)
+            $canonical = [Collections.Generic.List[byte]]::new($bytes.Length)
+            for ($index = 0; $index -lt $bytes.Length; $index++) {
+                if ($bytes[$index] -eq 13 -and
+                    $index + 1 -lt $bytes.Length -and
+                    $bytes[$index + 1] -eq 10) {
+                    continue
+                }
+                $canonical.Add($bytes[$index])
+            }
+            $sha256 = [Security.Cryptography.SHA256]::Create()
+            try {
+                return [Convert]::ToHexString(
+                    $sha256.ComputeHash($canonical.ToArray())
+                )
+            } finally {
+                $sha256.Dispose()
+            }
+        }
     }
 
     It 'uses Windows PowerShell 5.1 for the startup action' {
@@ -1593,15 +1664,15 @@ Describe 'PowerShell 7.7.1 startup registration' {
 
     It 'pins hashes that exactly match the scripts copied to SYSTEM' {
         $text = Get-Content $RegisterScript -Raw
-        $common = Get-FileHash -LiteralPath (
+        $commonHash = Get-TestCanonicalScriptHash -Path (
             Join-Path $RepoRoot 'tools\powershell-771\common.ps1'
-        ) -Algorithm SHA256
-        $apply = Get-FileHash -LiteralPath (
+        )
+        $applyHash = Get-TestCanonicalScriptHash -Path (
             Join-Path $RepoRoot 'tools\powershell-771\apply-powershell-771.ps1'
-        ) -Algorithm SHA256
+        )
 
-        $text | Should -Match ([regex]::Escape($common.Hash))
-        $text | Should -Match ([regex]::Escape($apply.Hash))
+        $text | Should -Match ([regex]::Escape($commonHash))
+        $text | Should -Match ([regex]::Escape($applyHash))
     }
 
     It 'is dry-run by default and creates no task tools directory' {
