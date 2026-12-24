@@ -1,0 +1,48 @@
+BeforeAll {
+    $RepoRoot = Split-Path -Parent $PSScriptRoot
+    $BenchPath = Join-Path $RepoRoot 'bench\bench-ollama-hip-ab.ps1'
+
+    function Invoke-FunctionFromScript {
+        param([string]$Name)
+        $text = Get-Content $BenchPath -Raw
+        $m = [regex]::Match($text, "(?s)function\s+$Name\s*\{")
+        $m.Success | Should -BeTrue
+        $depth = 0
+        for ($i = $m.Index + $m.Length - 1; $i -lt $text.Length; $i++) {
+            if ($text[$i] -eq '{') { $depth++ }
+            elseif ($text[$i] -eq '}') {
+                $depth--
+                if ($depth -eq 0) { break }
+            }
+        }
+        . ([scriptblock]::Create($text.Substring($m.Index, $i - $m.Index + 1)))
+        $function = Get-Command $Name -CommandType Function -ErrorAction Stop
+        Set-Item -Path "function:script:$Name" -Value $function.ScriptBlock
+    }
+}
+
+Describe 'Ollama HIP benchmark statistics' {
+    It 'reports median and no-regression percentage' {
+        Invoke-FunctionFromScript 'Get-BenchmarkSummary'
+        $r = Get-BenchmarkSummary -Runs @(
+            [pscustomobject]@{ TokensPerSec = 95 },
+            [pscustomobject]@{ TokensPerSec = 100 },
+            [pscustomobject]@{ TokensPerSec = 105 }
+        )
+        $r.Median | Should -Be 100
+        $r.Mean | Should -Be 100
+    }
+
+    It 'passes 7.2 at exactly 95 percent of 7.1' {
+        Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+        $r = Compare-BenchmarkArms -ControlMedian 100 -CandidateMedian 95
+        $r.Pass | Should -BeTrue
+        $r.DeltaPercent | Should -Be -5
+    }
+
+    It 'rejects 7.2 below the five-percent floor' {
+        Invoke-FunctionFromScript 'Compare-BenchmarkArms'
+        (Compare-BenchmarkArms -ControlMedian 100 -CandidateMedian 94.9).Pass |
+            Should -BeFalse
+    }
+}
