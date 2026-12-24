@@ -71,3 +71,25 @@ Describe 'Ollama HIP benchmark statistics' {
         $r.Ratio | Should -Be 0.9495
     }
 }
+
+Describe 'Ollama backend path validation' {
+    It 'accepts bundled rocm_v7_1 compute DLLs and driver HIP runtime' {
+        Invoke-FunctionFromScript 'Test-OllamaHipModules'
+        $result = Test-OllamaHipModules -Modules @(
+            [pscustomobject]@{ ModuleName='ggml-hip.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\ggml-hip.dll' },
+            [pscustomobject]@{ ModuleName='libhipblas.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\libhipblas.dll' },
+            [pscustomobject]@{ ModuleName='libhipblaslt.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\libhipblaslt.dll' },
+            [pscustomobject]@{ ModuleName='rocblas.dll'; FileName='C:\Ollama\lib\ollama\rocm_v7_1\rocblas.dll' },
+            [pscustomobject]@{ ModuleName='amdhip64_7.dll'; FileName='C:\Windows\System32\amdhip64_7.dll' }
+        )
+        $result.Pass | Should -BeTrue
+    }
+
+    It 'rejects a compute module from the system HIP SDK' {
+        Invoke-FunctionFromScript 'Test-OllamaHipModules'
+        $result = Test-OllamaHipModules -Modules @(
+            [pscustomobject]@{ ModuleName='ggml-hip.dll'; FileName='C:\Program Files\AMD\ROCm\7.2\bin\ggml-hip.dll' }
+        )
+        $result.Pass | Should -BeFalse
+    }
+}
