@@ -182,21 +182,20 @@ The four Ollama-bundled compute DLLs were then checked with
 Ollama remains on that Authenticode-validated ROCm 7.1 bundle until Ollama
 ships a different backend.
 
-## 12. 2026-12-24 alternating HIP / PowerShell 7.6.11 benchmark
+## 12. 2026-12-24 strict alternating HIP / PowerShell release gate
 
-The Task 3 harness ran under installed PowerShell 7.6.11 against two isolated
-Ollama controls on ports 11436 and 11437. It started the controls with system
-`HIP_PATH` / `ROCM_PATH` values for HIP 7.1 and HIP 7.2, respectively, retained
-the production endpoint on 11434, discarded one warm-up per arm, and measured
+The finalized harness first regenerated a complete PowerShell 7.6.11 baseline
+against two isolated Ollama controls on ports 11436 and 11437. It retained the
+production endpoint on 11434, discarded one warm-up per arm, and measured
 seven paired requests per arm in order-balanced A/B sequence. The model was
 `glm-ocr:q8_0` with context 2048 and prediction limit 128.
 
 | Arm | Median tok/s | Mean tok/s | Min tok/s | Max tok/s |
 |---|---:|---:|---:|---:|
-| HIP 7.1 control | 351.22 | 350.60 | 338.63 | 361.01 |
-| HIP 7.2 control | 343.97 | 344.66 | 339.53 | 353.29 |
+| HIP 7.1 control | 350.38 | 351.75 | 347.52 | 358.36 |
+| HIP 7.2 control | 347.74 | 348.09 | 341.16 | 354.76 |
 
-HIP 7.2 / HIP 7.1 was **0.9794**, a **-2.06%** delta, so the rerun passed the
+HIP 7.2 / HIP 7.1 was **0.9925**, a **-0.75%** delta, so the baseline passed the
 95% no-regression floor. Every warm-up and measured request produced passing
 runner evidence: each control reported the requested model and
 `size_vram=1,237,665,709`. Both controls loaded `ggml-hip.dll`,
@@ -208,11 +207,10 @@ did not retarget Ollama; the bundled `rocm_v7_1` compute modules remained in
 use for both arms.
 
 The production 11434 endpoint remained Ollama 0.40.25, answered after isolated
-control cleanup, and reported no test model loaded. The refreshed JSON persists
-empty module-diagnostic arrays as `[]`, and the ignored baseline artifact is
-preserved at:
+control cleanup, and reported no test model loaded. The final-schema baseline
+artifact is preserved at:
 
-`C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-7611-hip-baseline\results.json`
+`C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-7611-hip-release-baseline\results.json`
 
 The corrected harness then ran under an official PowerShell 7.7.1 x64 ZIP copy
 whose SHA-256 matched the release and whose `pwsh.exe` Authenticode signature
@@ -222,16 +220,16 @@ the verified user-scope copy only.
 
 | Arm | PowerShell 7.7.1 median tok/s | Mean tok/s | Min tok/s | Max tok/s |
 |---|---:|---:|---:|---:|
-| HIP 7.1 control | 351.54 | 349.44 | 342.64 | 357.02 |
-| HIP 7.2 control | 344.67 | 344.75 | 341.90 | 348.07 |
+| HIP 7.1 control | 335.50 | 335.90 | 325.59 | 348.01 |
+| HIP 7.2 control | 336.13 | 337.63 | 330.96 | 343.42 |
 
-Under PowerShell 7.7.1, HIP 7.2 / HIP 7.1 was **0.9805**, a **-1.95%**
-delta. Compared with the saved PowerShell 7.6.11 HIP 7.2 median of 343.97
-tok/s, the 7.7.1 HIP 7.2 median of 344.67 tok/s was **1.0020**, a **+0.20%**
-delta. Both pass the 95% no-regression floor. All 16 module/model/VRAM checks
-passed, empty diagnostics serialized as `[]`, production 11434 remained
+Under the strict PowerShell 7.7.1 release gate, HIP 7.2 / HIP 7.1 was
+**1.0019**, a **+0.19%** delta. Compared with the regenerated PowerShell
+7.6.11 HIP 7.2 median of 347.74 tok/s, the 7.7.1 HIP 7.2 median of 336.13
+tok/s was **0.9666**, a **-3.34%** delta. Both pass the 95% no-regression
+floor. All 16 module/model/VRAM checks passed, production 11434 remained
 healthy and unloaded, and isolated ports were cleaned after the run.
 
 The candidate artifact is preserved at:
 
-`C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-771-hip-candidate\results.json`
+`C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-771-hip-release-gate\results.json`
