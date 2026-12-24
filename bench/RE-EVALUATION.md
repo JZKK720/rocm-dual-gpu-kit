@@ -214,6 +214,18 @@ preserved at:
 
 `C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-7611-hip-baseline\results.json`
 
+The same harness then ran from a verified PowerShell 7.7.1 x64 copy. Under
+PowerShell 7.7.1, HIP 7.1 measured 351.54 tok/s and HIP 7.2 measured 344.67
+tok/s; the HIP 7.2 / HIP 7.1 ratio was 0.9805 (-1.95%), above the 95% floor.
+Against the PowerShell 7.6.11 HIP 7.2 median of 343.97 tok/s, PowerShell 7.7.1
+measured 1.0020 (+0.20%), also above the 95% floor. Both arms passed all 16
+module/model/VRAM evidence checks and used Ollama's bundled `rocm_v7_1`
+compute DLLs.
+
+The candidate JSON persists at:
+
+`C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-771-hip-candidate\results.json`
+
 The same harness then ran under an official PowerShell 7.7.1 x64 ZIP copy
 whose SHA-256 matched the release and whose `pwsh.exe` Authenticode signature
 was valid from Microsoft Corporation. The system-wide Program Files swap
