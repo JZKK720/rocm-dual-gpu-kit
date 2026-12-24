@@ -67,6 +67,62 @@ Describe 'Assert-MicrosoftSignature' {
     }
 }
 
+Describe 'Assert-StagedPowerShell' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+    }
+
+    It 'returns a structured result for a signed exact 7.7.1 verifier' {
+        Get-Command Assert-StagedPowerShell -ErrorAction SilentlyContinue |
+            Should -Not -BeNullOrEmpty
+        $stagedPath = Join-Path $TestDrive 'fake-pwsh.ps1'
+        @'
+param([switch]$NoProfile, [string]$Command)
+'7.7.1'
+'@ | Set-Content -LiteralPath $stagedPath -Encoding utf8
+        Mock Assert-MicrosoftSignature {
+            [pscustomobject]@{
+                Success = $true
+                Path = $stagedPath
+                Status = 'Valid'
+                SignerSubject = 'CN=Microsoft Corporation'
+            }
+        }
+
+        $result = Assert-StagedPowerShell -Path $stagedPath
+
+        $result.Success | Should -BeTrue
+        $result.Path | Should -Be $stagedPath
+        $result.Version | Should -Be '7.7.1'
+        $result.SignatureStatus | Should -Be 'Valid'
+        $result.SignerSubject | Should -Be 'CN=Microsoft Corporation'
+        Should -Invoke Assert-MicrosoftSignature -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $stagedPath }
+    }
+
+    It 'rejects a signed staged PowerShell with a different version' {
+        Get-Command Assert-StagedPowerShell -ErrorAction SilentlyContinue |
+            Should -Not -BeNullOrEmpty
+        $stagedPath = Join-Path $TestDrive 'fake-pwsh.ps1'
+        @'
+param([switch]$NoProfile, [string]$Command)
+'7.7.2'
+'@ | Set-Content -LiteralPath $stagedPath -Encoding utf8
+        Mock Assert-MicrosoftSignature {
+            [pscustomobject]@{
+                Success = $true
+                Path = $stagedPath
+                Status = 'Valid'
+                SignerSubject = 'CN=Microsoft Corporation'
+            }
+        }
+
+        { Assert-StagedPowerShell -Path $stagedPath } |
+            Should -Throw -ExpectedMessage '*Unexpected staged PowerShell version: 7.7.2*'
+    }
+}
+
 Describe 'Restore-PowerShellSwap' {
     BeforeEach {
         $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -271,7 +327,7 @@ Describe 'PowerShell 7.7.1 stage manifest' {
         $script | Should -Match 'https://github\.com/PowerShell/PowerShell/releases/download/v7\.7\.1/PowerShell-7\.7\.1-win-x64\.zip'
         $script | Should -Match '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48'
         $script | Should -Match 'Assert-PowerShellArchive'
-        $script | Should -Match 'Assert-MicrosoftSignature'
+        $script | Should -Match 'Assert-StagedPowerShell'
     }
 
     It 'defines stage.json with the verified source and destination' {
@@ -284,6 +340,91 @@ Describe 'PowerShell 7.7.1 stage manifest' {
         $script | Should -Match 'ArchivePath\s*='
         $script | Should -Match 'StagedRoot\s*='
         $script | Should -Match 'Created\s*='
+    }
+
+    It 'applies a verified stage in download, hash, extract, and validate order' {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        $workRoot = Join-Path $TestDrive 'apply-stage-work'
+        $stagedRoot = Join-Path $TestDrive 'apply-stage-output\7.7.1-staged'
+        $archivePath = Join-Path $workRoot 'PowerShell-7.7.1-win-x64.zip'
+        $extractPath = Join-Path $workRoot 'extract'
+        $pwshPath = Join-Path $extractPath 'pwsh.exe'
+        $downloadUrl = 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip'
+        $expectedSha256 = '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48'
+        $fixedCreated = [datetime]'2026-12-24T11:30:12.0830000'
+        $events = [System.Collections.Generic.List[string]]::new()
+
+        Mock Invoke-WebRequest {
+            $events.Add('download')
+            Set-Content -LiteralPath $OutFile -Value 'fake archive'
+        }
+        Mock Assert-PowerShellArchive {
+            $events.Add('hash')
+            [pscustomobject]@{
+                Success = $true
+                ArchivePath = $ArchivePath
+                ExpectedSha256 = $ExpectedSha256
+                ActualSha256 = $ExpectedSha256
+            }
+        }
+        Mock Expand-Archive {
+            $events.Add('extract')
+            New-Item -Path $DestinationPath -ItemType Directory -Force |
+                Out-Null
+            Set-Content -LiteralPath (Join-Path $DestinationPath 'pwsh.exe') `
+                -Value 'fake staged verifier'
+        }
+        Mock Assert-StagedPowerShell {
+            $events.Add('validate')
+            [pscustomobject]@{
+                Success = $true
+                Path = $Path
+                Version = '7.7.1'
+                SignatureStatus = 'Valid'
+                SignerSubject = 'CN=Microsoft Corporation'
+            }
+        }
+        Mock Get-Date { $fixedCreated }
+
+        . $StageScript -WorkRoot $workRoot -StagedRoot $stagedRoot -Apply
+
+        ($events -join ',') | Should -Be 'download,hash,extract,validate'
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly `
+            -ParameterFilter {
+                $Uri -eq $downloadUrl -and $OutFile -eq $archivePath
+            }
+        Should -Invoke Assert-PowerShellArchive -Times 1 -Exactly `
+            -ParameterFilter {
+                $ArchivePath -eq $archivePath -and
+                $ExpectedSha256 -eq $expectedSha256
+            }
+        Should -Invoke Expand-Archive -Times 1 -Exactly `
+            -ParameterFilter {
+                $LiteralPath -eq $archivePath -and
+                $DestinationPath -eq $extractPath
+            }
+        Should -Invoke Assert-StagedPowerShell -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $pwshPath }
+        Test-Path -LiteralPath (Join-Path $stagedRoot 'pwsh.exe') |
+            Should -BeTrue
+        $manifestPath = Join-Path $workRoot 'stage.json'
+        Test-Path -LiteralPath $manifestPath | Should -BeTrue
+        $manifestJson = Get-Content -LiteralPath $manifestPath -Raw
+        $manifest = $manifestJson | ConvertFrom-Json
+        ($manifest.PSObject.Properties.Name | Sort-Object) -join ',' |
+            Should -Be 'ArchivePath,Created,Sha256,SourceUrl,StagedRoot,Version'
+        $manifest.Version | Should -BeExactly '7.7.1'
+        $manifest.SourceUrl | Should -BeExactly $downloadUrl
+        $manifest.Sha256 | Should -BeExactly $expectedSha256
+        $manifest.ArchivePath | Should -BeExactly $archivePath
+        $manifest.StagedRoot | Should -BeExactly $stagedRoot
+        $manifestJson |
+            Should -Match (
+                '"Created"\s*:\s*"' +
+                [regex]::Escape($fixedCreated.ToString('o')) +
+                '"'
+            )
     }
 
     It 'is dry-run by default and does not download without -Apply' {

@@ -29,22 +29,18 @@ Assert-PowerShellArchive -ArchivePath $ArchivePath -ExpectedSha256 $ExpectedSha2
 Remove-Item $ExtractPath -Recurse -Force -ErrorAction SilentlyContinue
 Expand-Archive -LiteralPath $ArchivePath -DestinationPath $ExtractPath
 $pwsh = Join-Path $ExtractPath 'pwsh.exe'
-Assert-MicrosoftSignature -Path $pwsh
-$version = (& $pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()').Trim()
-if ($version -ne '7.7.1') {
-    throw "Unexpected staged PowerShell version: $version"
-}
+$stagedPowerShell = Assert-StagedPowerShell -Path $pwsh
 if (Test-Path $StagedRoot) {
     throw "Staged root already exists: $StagedRoot"
 }
 New-Item (Split-Path -Parent $StagedRoot) -ItemType Directory -Force | Out-Null
 Move-Item -LiteralPath $ExtractPath -Destination $StagedRoot
 @{
-    Version = $version
+    Version = $stagedPowerShell.Version
     SourceUrl = $DownloadUrl
     Sha256 = $ExpectedSha256
     ArchivePath = $ArchivePath
     StagedRoot = $StagedRoot
     Created = (Get-Date).ToString('o')
 } | ConvertTo-Json | Set-Content (Join-Path $WorkRoot 'stage.json') -Encoding utf8
-"Staged PowerShell $version at $StagedRoot"
+"Staged PowerShell $($stagedPowerShell.Version) at $StagedRoot"

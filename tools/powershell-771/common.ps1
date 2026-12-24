@@ -37,6 +37,26 @@ function Assert-MicrosoftSignature {
     }
 }
 
+function Assert-StagedPowerShell {
+    param([Parameter(Mandatory)][string]$Path)
+    $signature = Assert-MicrosoftSignature -Path $Path
+    $version = (
+        & $Path -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' |
+            Out-String
+    ).Trim()
+    if ($version -ne '7.7.1') {
+        throw "Unexpected staged PowerShell version: $version"
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        Path = $Path
+        Version = $version
+        SignatureStatus = $signature.Status
+        SignerSubject = $signature.SignerSubject
+    }
+}
+
 function Restore-PowerShellSwap {
     param(
         [Parameter(Mandatory)][string]$ActiveRoot,
