@@ -208,9 +208,31 @@ did not retarget Ollama; the bundled `rocm_v7_1` compute modules remained in
 use for both arms.
 
 The production 11434 endpoint remained Ollama 0.40.25, answered after isolated
-control cleanup, and reported no test model loaded. The PowerShell comparison
-gate was intentionally not exercised because staged 7.7.1 is not available
-yet. The refreshed JSON persists empty module-diagnostic arrays as `[]`, and
-the ignored baseline artifact is preserved at:
+control cleanup, and reported no test model loaded. The refreshed JSON persists
+empty module-diagnostic arrays as `[]`, and the ignored baseline artifact is
+preserved at:
 
 `C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-7611-hip-baseline\results.json`
+
+The same harness then ran under an official PowerShell 7.7.1 x64 ZIP copy
+whose SHA-256 matched the release and whose `pwsh.exe` Authenticode signature
+was valid from Microsoft Corporation. The system-wide Program Files swap
+remained pending because its elevation prompt was canceled; the benchmark used
+the verified user-scope copy only.
+
+| Arm | PowerShell 7.7.1 median tok/s | Mean tok/s | Min tok/s | Max tok/s |
+|---|---:|---:|---:|---:|
+| HIP 7.1 control | 349.44 | 349.44 | 345.30 | 352.27 |
+| HIP 7.2 control | 352.81 | 353.57 | 347.02 | 361.21 |
+
+Under PowerShell 7.7.1, HIP 7.2 / HIP 7.1 was **1.0096**, a **+0.96%**
+delta. Compared with the saved PowerShell 7.6.11 HIP 7.2 median of 343.97
+tok/s, the 7.7.1 HIP 7.2 median of 352.81 tok/s was **1.0257**, a **+2.57%**
+delta. Both pass the 95% no-regression floor; the measured 7.7.1 candidate was
+not slower. All 16 module/model checks passed, empty diagnostics serialized as
+`[]`, production 11434 remained healthy and unloaded, and isolated ports were
+cleaned after the run.
+
+The candidate artifact is preserved at:
+
+`C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-771-hip-candidate\results.json`
