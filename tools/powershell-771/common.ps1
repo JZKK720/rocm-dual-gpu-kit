@@ -46,6 +46,9 @@ function Assert-PowerShellExecutable {
         throw "PowerShell executable not found: $Path"
     }
 
+    $containingRoot = Split-Path -Parent $Path
+    Assert-PowerShellUpgradeTreeSecurity -Path $containingRoot `
+        -AllowProgramFilesAcls | Out-Null
     $signature = Assert-MicrosoftSignature -Path $Path
     $version = (
         & $Path -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' |
@@ -86,13 +89,99 @@ function Assert-PowerShellUpgradePath {
             $ExpectedPath,
             [StringComparison]::OrdinalIgnoreCase
         )) {
+        if ($Name -ceq 'BackupRoot') {
+            throw (
+                "$Name must be a direct child of " +
+                "'C:\Program Files\PowerShell' named " +
+                "'7.6.11-backup-<timestamp>'; received '$Path'."
+            )
+        }
         throw "$Name must be exactly '$ExpectedPath'; received '$Path'."
+    }
+
+    $anchor = @(
+        'C:\ProgramData',
+        'C:\Program Files'
+    ) | Where-Object {
+        [string]::Equals($Path, $_, [StringComparison]::OrdinalIgnoreCase) -or
+        $Path.StartsWith(
+            "$_\" ,
+            [StringComparison]::OrdinalIgnoreCase
+        )
+    } | Select-Object -First 1
+    if (-not $anchor) {
+        throw "$Name must be under 'C:\ProgramData' or 'C:\Program Files'."
+    }
+
+    $ancestors = [Collections.Generic.List[string]]::new()
+    $ancestors.Add($anchor)
+    $relativePath = $Path.Substring($anchor.Length).TrimStart('\')
+    $currentPath = $anchor
+    if ($relativePath) {
+        foreach ($segment in ($relativePath -split '\\')) {
+            $currentPath = Join-Path $currentPath $segment
+            $ancestors.Add($currentPath)
+        }
+    }
+    foreach ($ancestorPath in $ancestors) {
+        try {
+            $ancestorItem = Get-Item -LiteralPath $ancestorPath -Force `
+                -ErrorAction Stop
+        } catch [Management.Automation.ItemNotFoundException] {
+            continue
+        }
+        if (
+            $ancestorItem.Attributes -band
+            [IO.FileAttributes]::ReparsePoint
+        ) {
+            throw (
+                "$Name path contains a reparse point at ancestor " +
+                "'$ancestorPath'."
+            )
+        }
     }
 
     [pscustomobject]@{
         Success = $true
         Path = $Path
         ExpectedPath = $ExpectedPath
+    }
+}
+
+function Assert-PowerShellBackupRoot {
+    param([Parameter(Mandatory)][string]$Path)
+    $backupName = Split-Path -Leaf $Path
+    $match = [regex]::Match(
+        $backupName,
+        '^7\.6\.11-backup-(?<timestamp>\d{8}-\d{9})$'
+    )
+    if (-not $match.Success) {
+        throw (
+            "BackupRoot must be a direct child of " +
+            "'C:\Program Files\PowerShell' named " +
+            "'7.6.11-backup-<timestamp>'; received '$Path'."
+        )
+    }
+    $timestamp = $match.Groups['timestamp'].Value
+    $parsedTimestamp = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact(
+            $timestamp,
+            'yyyyMMdd-HHmmssfff',
+            [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None,
+            [ref]$parsedTimestamp
+        )) {
+        throw "BackupRoot timestamp is invalid: $timestamp"
+    }
+
+    $expectedPath = Join-Path 'C:\Program Files\PowerShell' $backupName
+    Assert-PowerShellUpgradePath -Path $Path `
+        -ExpectedPath $expectedPath -Name 'BackupRoot' | Out-Null
+
+    [pscustomobject]@{
+        Success = $true
+        Path = $Path
+        ExpectedPath = $expectedPath
     }
 }
 
@@ -210,9 +299,17 @@ function Set-PowerShellUpgradeTreeSecurity {
 }
 
 function Assert-PowerShellUpgradeTreeSecurity {
-    param([Parameter(Mandatory)][string]$Path)
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$AllowProgramFilesAcls
+    )
     $items = @(Get-PowerShellUpgradeTreeItem -Path $Path)
     $allowedSids = @('S-1-5-18', 'S-1-5-32-544')
+    $ownerSids = $allowedSids
+    if ($AllowProgramFilesAcls) {
+        $ownerSids += 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+        $allowedSids = $ownerSids + @('S-1-3-0')
+    }
     $writeRights =
         [Security.AccessControl.FileSystemRights]::Write -bor
         [Security.AccessControl.FileSystemRights]::AppendData -bor
@@ -224,14 +321,15 @@ function Assert-PowerShellUpgradeTreeSecurity {
         [Security.AccessControl.FileSystemRights]::Delete -bor
         [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-        [Security.AccessControl.FileSystemRights]::TakeOwnership -bor
-        [Security.AccessControl.FileSystemRights]::Modify -bor
-        [Security.AccessControl.FileSystemRights]::FullControl
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    $genericWriteRights = [int]0x40000000 -bor [int]0x10000000
 
     for ($index = 0; $index -lt $items.Count; $index++) {
         $item = $items[$index]
         $acl = Get-Acl -LiteralPath $item.FullName -ErrorAction Stop
-        if ($index -eq 0 -and -not $acl.AreAccessRulesProtected) {
+        if ($index -eq 0 -and
+            -not $AllowProgramFilesAcls -and
+            -not $acl.AreAccessRulesProtected) {
             throw (
                 "PowerShell upgrade tree ACL inheritance is not protected: " +
                 $item.FullName
@@ -240,7 +338,7 @@ function Assert-PowerShellUpgradeTreeSecurity {
         $ownerSid = $acl.GetOwner(
             [Security.Principal.SecurityIdentifier]
         ).Value
-        if ($ownerSid -notin $allowedSids) {
+        if ($ownerSid -notin $ownerSids) {
             throw (
                 "PowerShell upgrade tree has an unauthorized owner " +
                 "'$ownerSid': $($item.FullName)"
@@ -251,20 +349,28 @@ function Assert-PowerShellUpgradeTreeSecurity {
                 [Security.AccessControl.AccessControlType]::Allow) {
                 continue
             }
+            $rawRights = [int]$rule.FileSystemRights
+            $hasWriteAccess = (
+                ($rawRights -band $writeRights) -ne 0 -or
+                ($rawRights -band $genericWriteRights) -ne 0
+            )
             try {
                 $identitySid = $rule.IdentityReference.Translate(
                     [Security.Principal.SecurityIdentifier]
                 ).Value
             } catch {
-                throw (
-                    "PowerShell upgrade tree has an unresolved ACL " +
-                    "principal: $($item.FullName)"
-                )
+                if (-not $AllowProgramFilesAcls -or $hasWriteAccess) {
+                    throw (
+                        "PowerShell upgrade tree has an unresolved ACL " +
+                        "principal: $($item.FullName)"
+                    )
+                }
+                continue
             }
             if ($identitySid -in $allowedSids) {
                 continue
             }
-            if (($rule.FileSystemRights -band $writeRights) -ne 0) {
+            if ($hasWriteAccess) {
                 throw (
                     "PowerShell upgrade tree grants $identitySid write access: " +
                     $item.FullName
@@ -358,6 +464,9 @@ function Assert-PowerShellStageManifest {
 
 function Assert-StagedPowerShell {
     param([Parameter(Mandatory)][string]$Path)
+    $containingRoot = Split-Path -Parent $Path
+    Assert-PowerShellUpgradeTreeSecurity -Path $containingRoot `
+        -AllowProgramFilesAcls | Out-Null
     $signature = Assert-MicrosoftSignature -Path $Path
     $version = (
         & $Path -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' |
@@ -381,6 +490,10 @@ function Restore-PowerShellSwap {
         [Parameter(Mandatory)][string]$ActiveRoot,
         [Parameter(Mandatory)][string]$BackupRoot
     )
+    Assert-PowerShellUpgradePath -Path $ActiveRoot `
+        -ExpectedPath 'C:\Program Files\PowerShell\7' `
+        -Name 'ActiveRoot' | Out-Null
+    Assert-PowerShellBackupRoot -Path $BackupRoot | Out-Null
     if (-not (Test-Path -LiteralPath $BackupRoot -PathType Container)) {
         throw "PowerShell backup directory not found: $BackupRoot"
     }
@@ -404,6 +517,13 @@ function Invoke-PowerShellSwap {
         [Parameter(Mandatory)][scriptblock]$Verify
     )
 
+    Assert-PowerShellUpgradePath -Path $ActiveRoot `
+        -ExpectedPath 'C:\Program Files\PowerShell\7' `
+        -Name 'ActiveRoot' | Out-Null
+    Assert-PowerShellUpgradePath -Path $StagedRoot `
+        -ExpectedPath 'C:\Program Files\PowerShell\7.7.1-staged' `
+        -Name 'StagedRoot' | Out-Null
+    Assert-PowerShellBackupRoot -Path $BackupRoot | Out-Null
     if (Test-Path -LiteralPath $BackupRoot) {
         throw "Backup already exists: $BackupRoot"
     }

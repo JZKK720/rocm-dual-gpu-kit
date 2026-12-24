@@ -71,6 +71,7 @@ Describe 'Assert-PowerShellExecutable' {
     BeforeEach {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        Mock Assert-PowerShellUpgradeTreeSecurity {}
     }
 
     It 'returns a result for a signed executable with the expected version' {
@@ -112,6 +113,31 @@ param([switch]$NoProfile, [string]$Command)
         } | Should -Throw -ExpectedMessage (
             '*Unexpected PowerShell version: 7.6.10; expected 7.6.11*'
         )
+    }
+
+    It 'rejects an insecure containing tree before executing PowerShell' {
+        $path = Join-Path $TestDrive 'insecure-pwsh.ps1'
+        $marker = Join-Path $TestDrive 'pwsh-executed.txt'
+        @"
+param([switch]`$NoProfile, [string]`$Command)
+Set-Content -LiteralPath '$marker' -Value 'executed'
+'7.6.11'
+"@ | Set-Content -LiteralPath $path -Encoding utf8
+        Mock Assert-PowerShellUpgradeTreeSecurity {
+            throw 'containing PowerShell tree grants unauthorized write access'
+        }
+        Mock Assert-MicrosoftSignature {
+            [pscustomobject]@{ Status = 'Valid' }
+        }
+
+        {
+            Assert-PowerShellExecutable -Path $path `
+                -ExpectedVersion '7.6.11'
+        } | Should -Throw -ExpectedMessage '*unauthorized write access*'
+        Test-Path -LiteralPath $marker | Should -BeFalse
+        Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $TestDrive }
+        Should -Invoke Assert-MicrosoftSignature -Times 0 -Exactly
     }
 }
 
@@ -183,6 +209,26 @@ Describe 'PowerShell upgrade path and tree security' {
                 -Path 'C:\ProgramData\PowerShell-Upgrade\other\tools' `
                 -ExpectedPath $taskRoot -Name 'TaskRoot'
         } | Should -Throw -ExpectedMessage '*TaskRoot*'
+    }
+
+    It 'rejects a reparse point in an exact path ancestor' {
+        $taskRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1\tools'
+        $ancestor = 'C:\ProgramData\PowerShell-Upgrade'
+        Mock Get-Item {
+            [pscustomobject]@{
+                FullName = $ancestor
+                PSIsContainer = $true
+                Attributes = [IO.FileAttributes]::Directory -bor `
+                    [IO.FileAttributes]::ReparsePoint
+            }
+        } -ParameterFilter { $LiteralPath -eq $ancestor }
+
+        {
+            Assert-PowerShellUpgradePath -Path $taskRoot `
+                -ExpectedPath $taskRoot -Name 'TaskRoot'
+        } | Should -Throw -ExpectedMessage (
+            '*TaskRoot*reparse point*C:\ProgramData\PowerShell-Upgrade*'
+        )
     }
 
     It 'rejects a reparse-point directory' {
@@ -318,6 +364,104 @@ Describe 'PowerShell upgrade path and tree security' {
 
         {
             Assert-PowerShellUpgradeTreeSecurity -Path $root
+        } | Should -Not -Throw
+    }
+
+    It 'accepts read-only inherited Program Files ACL entries' {
+        $root = Join-Path $TestDrive 'installed-powershell'
+        New-Item $root -ItemType Directory -Force | Out-Null
+        $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+        $administratorsSid = [Security.Principal.SecurityIdentifier]::new(
+            'S-1-5-32-544'
+        )
+        $trustedInstallerSid = [Security.Principal.SecurityIdentifier]::new(
+            'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+        )
+        $usersSid = [Security.Principal.SecurityIdentifier]::new(
+            'S-1-5-32-545'
+        )
+        $creatorOwnerSid = [Security.Principal.SecurityIdentifier]::new(
+            'S-1-3-0'
+        )
+        Mock Get-Acl {
+            $acl = [Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetOwner($systemSid)
+            $acl.SetAccessRuleProtection($false, $true)
+            $inheritance = (
+                [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+                [Security.AccessControl.InheritanceFlags]::ObjectInherit
+            )
+            foreach ($sid in @(
+                    $systemSid,
+                    $administratorsSid,
+                    $trustedInstallerSid
+                )) {
+                $acl.AddAccessRule(
+                    [Security.AccessControl.FileSystemAccessRule]::new(
+                        $sid,
+                        [Security.AccessControl.FileSystemRights]::FullControl,
+                        $inheritance,
+                        [Security.AccessControl.PropagationFlags]::None,
+                        [Security.AccessControl.AccessControlType]::Allow
+                    )
+                )
+            }
+            $acl.AddAccessRule(
+                [Security.AccessControl.FileSystemAccessRule]::new(
+                    $usersSid,
+                    [Security.AccessControl.FileSystemRights]::ReadAndExecute,
+                    $inheritance,
+                    [Security.AccessControl.PropagationFlags]::None,
+                    [Security.AccessControl.AccessControlType]::Allow
+                )
+            )
+            $acl.AddAccessRule(
+                [Security.AccessControl.FileSystemAccessRule]::new(
+                    $creatorOwnerSid,
+                    [Security.AccessControl.FileSystemRights]::FullControl,
+                    $inheritance,
+                    [Security.AccessControl.PropagationFlags]::InheritOnly,
+                    [Security.AccessControl.AccessControlType]::Allow
+                )
+            )
+            $acl
+        }
+
+        {
+            Assert-PowerShellUpgradeTreeSecurity -Path $root `
+                -AllowProgramFilesAcls
+        } | Should -Not -Throw
+    }
+
+    It 'accepts unresolved but read-only Program Files principals' {
+        $root = Join-Path $TestDrive 'installed-powershell-unresolved'
+        New-Item $root -ItemType Directory -Force | Out-Null
+        $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+        $identity = [pscustomobject]@{
+            DisplayName = 'APPLICATION PACKAGE AUTHORITY\UNRESOLVED'
+        }
+        $identity | Add-Member -MemberType ScriptMethod -Name Translate -Value {
+            throw 'The source security identifier could not be resolved.'
+        }
+        $rule = [pscustomobject]@{
+            IdentityReference = $identity
+            FileSystemRights =
+                [Security.AccessControl.FileSystemRights]::ReadAndExecute
+            AccessControlType =
+                [Security.AccessControl.AccessControlType]::Allow
+        }
+        $acl = [pscustomobject]@{
+            Access = @($rule)
+            AreAccessRulesProtected = $false
+        }
+        $acl | Add-Member -MemberType ScriptMethod -Name GetOwner -Value {
+            $systemSid
+        }
+        Mock Get-Acl { $acl }
+
+        {
+            Assert-PowerShellUpgradeTreeSecurity -Path $root `
+                -AllowProgramFilesAcls
         } | Should -Not -Throw
     }
 
@@ -464,6 +608,7 @@ Describe 'Assert-StagedPowerShell' {
     BeforeEach {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        Mock Assert-PowerShellUpgradeTreeSecurity {}
     }
 
     It 'returns a structured result for a signed exact 7.7.1 verifier' {
@@ -514,17 +659,42 @@ param([switch]$NoProfile, [string]$Command)
         { Assert-StagedPowerShell -Path $stagedPath } |
             Should -Throw -ExpectedMessage '*Unexpected staged PowerShell version: 7.7.2*'
     }
+
+    It 'rejects an insecure staged tree before executing PowerShell' {
+        $stagedPath = Join-Path $TestDrive 'insecure-staged-pwsh.ps1'
+        $marker = Join-Path $TestDrive 'staged-pwsh-executed.txt'
+        @"
+param([switch]`$NoProfile, [string]`$Command)
+Set-Content -LiteralPath '$marker' -Value 'executed'
+'7.7.1'
+"@ | Set-Content -LiteralPath $stagedPath -Encoding utf8
+        Mock Assert-PowerShellUpgradeTreeSecurity {
+            throw 'staged PowerShell tree grants unauthorized write access'
+        }
+        Mock Assert-MicrosoftSignature {
+            [pscustomobject]@{ Status = 'Valid' }
+        }
+
+        { Assert-StagedPowerShell -Path $stagedPath } |
+            Should -Throw -ExpectedMessage '*unauthorized write access*'
+        Test-Path -LiteralPath $marker | Should -BeFalse
+        Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $TestDrive }
+        Should -Invoke Assert-MicrosoftSignature -Times 0 -Exactly
+    }
 }
 
 Describe 'Restore-PowerShellSwap' {
     BeforeEach {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        Mock Assert-PowerShellUpgradePath {}
     }
 
     It 'restores the backup and returns a structured result' {
         $active = Join-Path $TestDrive 'Restore\PowerShell\7'
-        $backup = Join-Path $TestDrive 'Restore\PowerShell\7.6.11-backup'
+        $backup = Join-Path $TestDrive `
+            'Restore\PowerShell\7.6.11-backup-20261224-120000001'
         New-Item $active,$backup -ItemType Directory -Force | Out-Null
         Set-Content (Join-Path $active 'version.txt') 'broken'
         Set-Content (Join-Path $backup 'version.txt') '7.6.11'
@@ -544,12 +714,14 @@ Describe 'Invoke-PowerShellSwap' {
     BeforeEach {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        Mock Assert-PowerShellUpgradePath {}
     }
 
     It 'moves the old directory aside and the staged directory into place' {
         $active = Join-Path $TestDrive 'PowerShell\7'
         $staged = Join-Path $TestDrive 'PowerShell\7.7.1-staged'
-        $backup = Join-Path $TestDrive 'PowerShell\7.6.11-backup-test'
+        $backup = Join-Path $TestDrive `
+            'PowerShell\7.6.11-backup-20261224-120000001'
         New-Item $active -ItemType Directory -Force | Out-Null
         New-Item $staged -ItemType Directory -Force | Out-Null
         Set-Content (Join-Path $active 'version.txt') '7.6.11'
@@ -569,7 +741,8 @@ Describe 'Invoke-PowerShellSwap' {
     It 'restores the backup when the new version verifier fails' {
         $active = Join-Path $TestDrive 'PowerShell-fail\7'
         $staged = Join-Path $TestDrive 'PowerShell-fail\7.7.1-staged'
-        $backup = Join-Path $TestDrive 'PowerShell-fail\7.6.11-backup-test'
+        $backup = Join-Path $TestDrive `
+            'PowerShell-fail\7.6.11-backup-20261224-120000002'
         New-Item $active,$staged -ItemType Directory -Force | Out-Null
         Set-Content (Join-Path $active 'version.txt') '7.6.11'
         Set-Content (Join-Path $staged 'version.txt') 'broken'
@@ -588,7 +761,8 @@ Describe 'Invoke-PowerShellSwap' {
     It 'removes a partial staged target and restores the backup when move throws' {
         $active = Join-Path $TestDrive 'PowerShell-partial-move\7'
         $staged = Join-Path $TestDrive 'PowerShell-partial-move\7.7.1-staged'
-        $backup = Join-Path $TestDrive 'PowerShell-partial-move\7.6.11-backup-test'
+        $backup = Join-Path $TestDrive `
+            'PowerShell-partial-move\7.6.11-backup-20261224-120000003'
         New-Item $active,$staged -ItemType Directory -Force | Out-Null
         Set-Content (Join-Path $active 'version.txt') '7.6.11'
         Set-Content (Join-Path $staged 'version.txt') '7.7.1'
@@ -616,7 +790,8 @@ Describe 'Invoke-PowerShellSwap' {
     It 'removes a partial staged target when no active directory existed' {
         $active = Join-Path $TestDrive 'PowerShell-new-partial-move\7'
         $staged = Join-Path $TestDrive 'PowerShell-new-partial-move\7.7.1-staged'
-        $backup = Join-Path $TestDrive 'PowerShell-new-partial-move\7.6.11-backup-test'
+        $backup = Join-Path $TestDrive `
+            'PowerShell-new-partial-move\7.6.11-backup-20261224-120000004'
         New-Item $staged -ItemType Directory -Force | Out-Null
         Set-Content (Join-Path $staged 'version.txt') '7.7.1'
         Mock Move-Item {
@@ -641,7 +816,8 @@ Describe 'Invoke-PowerShellSwap' {
     It 'stops when moving the active directory reports an I/O error' {
         $active = Join-Path $TestDrive 'PowerShell-move-error\7'
         $staged = Join-Path $TestDrive 'PowerShell-move-error\7.7.1-staged'
-        $backup = Join-Path $TestDrive 'PowerShell-move-error\7.6.11-backup-test'
+        $backup = Join-Path $TestDrive `
+            'PowerShell-move-error\7.6.11-backup-20261224-120000005'
         New-Item $active,$staged -ItemType Directory -Force | Out-Null
         Set-Content (Join-Path $active 'version.txt') '7.6.11'
         Set-Content (Join-Path $staged 'version.txt') '7.7.1'
@@ -664,7 +840,8 @@ Describe 'Invoke-PowerShellSwap' {
     It 'reports rollback failure and preserves the backup when restore move fails' {
         $active = Join-Path $TestDrive 'PowerShell-restore-error\7'
         $staged = Join-Path $TestDrive 'PowerShell-restore-error\7.7.1-staged'
-        $backup = Join-Path $TestDrive 'PowerShell-restore-error\7.6.11-backup-test'
+        $backup = Join-Path $TestDrive `
+            'PowerShell-restore-error\7.6.11-backup-20261224-120000006'
         New-Item $active,$staged -ItemType Directory -Force | Out-Null
         Set-Content (Join-Path $active 'version.txt') '7.6.11'
         Set-Content (Join-Path $staged 'version.txt') 'broken'
@@ -687,7 +864,8 @@ Describe 'Invoke-PowerShellSwap' {
     It 'stops rollback cleanup after a non-terminating remove error' {
         $active = Join-Path $TestDrive 'PowerShell-remove-error\7'
         $staged = Join-Path $TestDrive 'PowerShell-remove-error\7.7.1-staged'
-        $backup = Join-Path $TestDrive 'PowerShell-remove-error\7.6.11-backup-test'
+        $backup = Join-Path $TestDrive `
+            'PowerShell-remove-error\7.6.11-backup-20261224-120000007'
         New-Item $active,$staged -ItemType Directory -Force | Out-Null
         Set-Content (Join-Path $active 'version.txt') '7.6.11'
         Set-Content (Join-Path $staged 'version.txt') 'broken'
@@ -759,12 +937,18 @@ Describe 'PowerShell 7.7.1 stage manifest' {
         $fixedCreated = [datetime]'2026-12-24T11:30:12.0830000'
         $events = [System.Collections.Generic.List[string]]::new()
         $capture = @{ Manifest = $null }
+        $upgradeRoot = 'C:\ProgramData\PowerShell-Upgrade'
 
-        Mock New-Item {}
+        Mock New-Item {
+            $events.Add("create:$Path")
+        }
         Mock Remove-Item {}
         Mock Test-Path { $false }
         Mock Move-Item {
             $events.Add('move')
+        }
+        Mock Set-PowerShellUpgradeDirectoryAcl {
+            $events.Add("secure-parent:$Path")
         }
         Mock Set-PowerShellUpgradeTreeSecurity {
             $events.Add("secure:$Path")
@@ -813,6 +997,10 @@ Describe 'PowerShell 7.7.1 stage manifest' {
 
         . $StageScript -Apply
 
+        $events.IndexOf("secure-parent:$upgradeRoot") |
+            Should -BeGreaterOrEqual 0
+        $events.IndexOf("secure-parent:$upgradeRoot") |
+            Should -BeLessThan $events.IndexOf("create:$workRoot")
         $events.IndexOf('download') |
             Should -BeLessThan $events.IndexOf('hash')
         $events.IndexOf('hash') |
@@ -847,6 +1035,8 @@ Describe 'PowerShell 7.7.1 stage manifest' {
             -ParameterFilter { $Path -eq $extractPath }
         Should -Invoke Set-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
             -ParameterFilter { $Path -eq $stagedRoot }
+        Should -Invoke Set-PowerShellUpgradeDirectoryAcl -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $upgradeRoot }
         Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
             -ParameterFilter { $Path -eq $extractPath }
         Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
@@ -869,11 +1059,35 @@ Describe 'PowerShell 7.7.1 stage manifest' {
             )
     }
 
+    It 'does not create WorkRoot when the upgrade parent is insecure' {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        $workRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1'
+        Mock New-Item {}
+        Mock Set-PowerShellUpgradeDirectoryAcl {
+            throw 'simulated insecure PowerShell-Upgrade parent'
+        }
+        Mock Set-PowerShellUpgradeTreeSecurity {}
+        Mock Invoke-WebRequest {
+            throw 'download should not run before securing the parent'
+        }
+
+        {
+            . $StageScript -Apply
+        } | Should -Throw -ExpectedMessage (
+            '*simulated insecure PowerShell-Upgrade parent*'
+        )
+        Should -Invoke New-Item -Times 0 -Exactly `
+            -ParameterFilter { $Path -eq $workRoot }
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+    }
+
     It 'is dry-run by default and does not download without -Apply' {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
         Mock New-Item {}
         Mock Set-PowerShellUpgradeTreeSecurity {}
+        Mock Set-PowerShellUpgradeDirectoryAcl {}
         Mock Invoke-WebRequest {}
 
         $out = . $StageScript
@@ -883,6 +1097,7 @@ Describe 'PowerShell 7.7.1 stage manifest' {
             Should -Match 'C:\\Program Files\\PowerShell\\7\.7\.1-staged'
         Should -Invoke New-Item -Times 0 -Exactly
         Should -Invoke Set-PowerShellUpgradeTreeSecurity -Times 0 -Exactly
+        Should -Invoke Set-PowerShellUpgradeDirectoryAcl -Times 0 -Exactly
         Should -Invoke Invoke-WebRequest -Times 0 -Exactly
     }
 }
@@ -1250,12 +1465,32 @@ Describe 'PowerShell 7.7.1 rollback' {
         $text | Should -Not -Match 'Remove-Item[^\r\n]*BackupRoot'
     }
 
+    It 'rejects a backup outside the PowerShell installation root' {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        $backupRoot =
+            'C:\ProgramData\PowerShell-Upgrade\7.6.11-backup-20261224-140000000'
+        Mock Assert-PowerShellExecutable {}
+        Mock Move-Item {}
+        Mock Copy-Item {}
+
+        {
+            & $RollbackScript -BackupRoot $backupRoot 2>&1
+        } | Should -Throw -ExpectedMessage (
+            '*BackupRoot*direct child*C:\Program Files\PowerShell*'
+        )
+        Should -Invoke Assert-PowerShellExecutable -Times 0 -Exactly
+        Should -Invoke Move-Item -Times 0 -Exactly
+        Should -Invoke Copy-Item -Times 0 -Exactly
+    }
+
     It 'restores a verified 7.6.11 copy while retaining both directories' {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
         $root = Join-Path $TestDrive 'rollback-copy\PowerShell'
         $activeRoot = Join-Path $root '7'
-        $backupRoot = Join-Path $root '7.6.11-backup-test'
+        $backupRoot = Join-Path $root `
+            '7.6.11-backup-20261224-140000000'
         $replacementRoot = Join-Path $root `
             '7.7.1-before-rollback-20261224-140000000'
         New-Item $activeRoot,$backupRoot -ItemType Directory -Force | Out-Null
@@ -1266,6 +1501,7 @@ Describe 'PowerShell 7.7.1 rollback' {
         Set-Content -LiteralPath (Join-Path $backupRoot 'pwsh.exe') `
             -Value 'fake backup executable'
         Mock Get-Date { [datetime]'2026-12-24T14:00:00.000' }
+        Mock Assert-PowerShellUpgradePath {}
         Mock Assert-PowerShellExecutable {
             [pscustomobject]@{
                 Success = $true

@@ -7,6 +7,11 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
+$ExpectedActiveRoot = 'C:\Program Files\PowerShell\7'
+Assert-PowerShellUpgradePath -Path $ActiveRoot `
+    -ExpectedPath $ExpectedActiveRoot -Name 'ActiveRoot' | Out-Null
+Assert-PowerShellBackupRoot -Path $BackupRoot | Out-Null
+
 if (-not (Test-Path -LiteralPath $BackupRoot -PathType Container)) {
     throw "PowerShell backup directory not found: $BackupRoot"
 }

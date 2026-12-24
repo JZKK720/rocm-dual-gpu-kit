@@ -17,6 +17,7 @@ Assert-PowerShellUpgradePath -Path $StagedRoot `
 
 $DownloadUrl = 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip'
 $ExpectedSha256 = '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48'
+$UpgradeRoot = 'C:\ProgramData\PowerShell-Upgrade'
 $ArchivePath = Join-Path $WorkRoot 'PowerShell-7.7.1-win-x64.zip'
 $ExtractPath = Join-Path $WorkRoot 'extract'
 
@@ -26,6 +27,8 @@ if (-not $Apply) {
     return
 }
 
+New-Item $UpgradeRoot -ItemType Directory -Force | Out-Null
+Set-PowerShellUpgradeDirectoryAcl -Path $UpgradeRoot | Out-Null
 New-Item $WorkRoot -ItemType Directory -Force | Out-Null
 Set-PowerShellUpgradeTreeSecurity -Path $WorkRoot | Out-Null
 if ($PSVersionTable.PSVersion.Major -le 5) {
