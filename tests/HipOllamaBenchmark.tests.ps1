@@ -518,6 +518,40 @@ Describe 'Ollama HIP benchmark orchestration' {
                 $markdown | Should -Match 'PASS'
             }
 
+            It 'reports module paths independently from overall evidence' {
+                Invoke-FunctionFromScript 'Write-OllamaBenchmarkReport'
+                $out = Join-Path $TestDrive 'module-verdict-results'
+                $result = New-TestBenchmarkReportResult
+                $result.ModuleChecks = @(
+                    [pscustomobject]@{
+                        Arm = 'Hip71'
+                        Pass = $false
+                        Model = ''
+                        ExpectedModel = 'glm-ocr:q8_0'
+                        SizeVram = 0
+                        ModuleVerdict = [pscustomobject]@{ Pass = $true }
+                    }
+                    [pscustomobject]@{
+                        Arm = 'Hip72'
+                        Pass = $true
+                        Model = 'glm-ocr:q8_0'
+                        ExpectedModel = 'glm-ocr:q8_0'
+                        SizeVram = 1237665709
+                        ModuleVerdict = [pscustomobject]@{ Pass = $false }
+                    }
+                )
+
+                $paths = Write-OllamaBenchmarkReport -Result $result -OutDir $out
+
+                $markdown = Get-Content -LiteralPath $paths.Markdown -Raw
+                $markdown | Should -Match (
+                    '\| HIP 7\.1 \| 7 \| 100 .* \| PASS \(1/1\) \|'
+                )
+                $markdown | Should -Match (
+                    '\| HIP 7\.2 \| 7 \| 98 .* \| FAIL \(0/1\) \|'
+                )
+            }
+
             It 'throws when report directory creation fails' {
                 Invoke-FunctionFromScript 'Write-OllamaBenchmarkReport'
                 $out = Join-Path $TestDrive 'failed-directory'

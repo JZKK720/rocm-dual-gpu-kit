@@ -193,10 +193,10 @@ seven paired requests per arm in order-balanced A/B sequence. The model was
 
 | Arm | Median tok/s | Mean tok/s | Min tok/s | Max tok/s |
 |---|---:|---:|---:|---:|
-| HIP 7.1 control | 357.27 | 355.87 | 349.62 | 362.92 |
-| HIP 7.2 control | 357.87 | 357.36 | 348.73 | 366.32 |
+| HIP 7.1 control | 351.22 | 350.60 | 338.63 | 361.01 |
+| HIP 7.2 control | 343.97 | 344.66 | 339.53 | 353.29 |
 
-HIP 7.2 / HIP 7.1 was **1.0017**, a **+0.17%** delta, so the run passed the
+HIP 7.2 / HIP 7.1 was **0.9794**, a **-2.06%** delta, so the rerun passed the
 95% no-regression floor. Every warm-up and measured request produced passing
 runner evidence: each control reported the requested model and
 `size_vram=1,237,665,709`. Both controls loaded `ggml-hip.dll`,
@@ -210,6 +210,7 @@ use for both arms.
 The production 11434 endpoint remained Ollama 0.40.25, answered after isolated
 control cleanup, and reported no test model loaded. The PowerShell comparison
 gate was intentionally not exercised because staged 7.7.1 is not available
-yet. The ignored baseline artifact is preserved at:
+yet. The refreshed JSON persists empty module-diagnostic arrays as `[]`, and
+the ignored baseline artifact is preserved at:
 
 `C:\therock\rocm-dual-gpu-kit-pwsh771\bench\results\powershell-7611-hip-baseline\results.json`

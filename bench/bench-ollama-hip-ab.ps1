@@ -499,16 +499,20 @@ function Write-OllamaBenchmarkReport {
 
     $hip71Checks = @($Result.ModuleChecks | Where-Object Arm -eq 'Hip71')
     $hip72Checks = @($Result.ModuleChecks | Where-Object Arm -eq 'Hip72')
-    $hip71ModulePass = $hip71Checks.Count -gt 0 -and
-        -not ($hip71Checks.Pass -contains $false)
-    $hip72ModulePass = $hip72Checks.Count -gt 0 -and
-        -not ($hip72Checks.Pass -contains $false)
-    $hip71Verdict = if ($hip71ModulePass) { 'PASS' } else { 'FAIL' }
-    $hip72Verdict = if ($hip72ModulePass) { 'PASS' } else { 'FAIL' }
     $hip71CheckCount = $hip71Checks.Count
     $hip72CheckCount = $hip72Checks.Count
-    $hip71PassedCount = @($hip71Checks | Where-Object Pass).Count
-    $hip72PassedCount = @($hip72Checks | Where-Object Pass).Count
+    $hip71PassedCount = @(
+        $hip71Checks | Where-Object { $_.ModuleVerdict.Pass -eq $true }
+    ).Count
+    $hip72PassedCount = @(
+        $hip72Checks | Where-Object { $_.ModuleVerdict.Pass -eq $true }
+    ).Count
+    $hip71ModulePass = $hip71CheckCount -gt 0 -and
+        $hip71PassedCount -eq $hip71CheckCount
+    $hip72ModulePass = $hip72CheckCount -gt 0 -and
+        $hip72PassedCount -eq $hip72CheckCount
+    $hip71Verdict = if ($hip71ModulePass) { 'PASS' } else { 'FAIL' }
+    $hip72Verdict = if ($hip72ModulePass) { 'PASS' } else { 'FAIL' }
     $delta = [math]::Round([double]$Result.Comparison.DeltaPercent, 2)
     $minimumRatio = [math]::Round(
         [double]$Result.Comparison.MinimumRatio * 100, 2
