@@ -8,6 +8,17 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
+$ExpectedWorkRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1'
+$ExpectedActiveRoot = 'C:\Program Files\PowerShell\7'
+$ExpectedTaskName = 'PowerShell 7.7.1 System Upgrade'
+Assert-PowerShellUpgradePath -Path $WorkRoot `
+    -ExpectedPath $ExpectedWorkRoot -Name 'WorkRoot' | Out-Null
+Assert-PowerShellUpgradePath -Path $ActiveRoot `
+    -ExpectedPath $ExpectedActiveRoot -Name 'ActiveRoot' | Out-Null
+if ($TaskName -cne $ExpectedTaskName) {
+    throw "TaskName must be exactly '$ExpectedTaskName'; received '$TaskName'."
+}
+
 $stagePath = Join-Path $WorkRoot 'stage.json'
 $resultPath = Join-Path $WorkRoot 'result.json'
 $journalPath = Join-Path $WorkRoot 'journal.log'
@@ -21,9 +32,13 @@ $errorMessage = $null
 $warningMessage = $null
 $taskAction = 'Not attempted'
 $journalErrors = [Collections.Generic.List[string]]::new()
+$workRootTrusted = $false
 
 function Write-UpgradeJournal {
     param([Parameter(Mandatory)][string]$Message)
+    if (-not $workRootTrusted) {
+        return
+    }
     try {
         $timestamp = (Get-Date).ToString('o')
         Add-Content -LiteralPath $journalPath -Value "[$timestamp] $Message" `
@@ -34,10 +49,15 @@ function Write-UpgradeJournal {
 }
 
 try {
-    New-Item $WorkRoot -ItemType Directory -Force -ErrorAction Stop |
-        Out-Null
+    $workRootItem = Get-Item -LiteralPath $WorkRoot -Force -ErrorAction Stop
+    if (-not ($workRootItem.Attributes -band [IO.FileAttributes]::Directory) -or
+        ($workRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "PowerShell upgrade work root is not a regular directory: $WorkRoot"
+    }
+    Assert-PowerShellUpgradeTreeSecurity -Path $WorkRoot | Out-Null
+    $workRootTrusted = $true
 } catch {
-    $errorMessage = "Could not prepare PowerShell upgrade work root: " +
+    $errorMessage = "Could not validate PowerShell upgrade work root: " +
         $_.Exception.Message
 }
 
@@ -45,19 +65,11 @@ Write-UpgradeJournal -Message "PowerShell 7.7.1 apply started."
 
 if (-not $errorMessage) {
     try {
-        if (-not (Test-Path -LiteralPath $stagePath -PathType Leaf)) {
-            throw "PowerShell stage manifest not found: $stagePath"
-        }
-
-        $stage = Get-Content -LiteralPath $stagePath -Raw |
-            ConvertFrom-Json
-        if ([string]$stage.Version -ne '7.7.1') {
-            throw "Unexpected PowerShell stage version: $($stage.Version)"
-        }
+        $stage = Assert-PowerShellStageManifest -Path $stagePath
         $stagedRoot = [string]$stage.StagedRoot
-        if ([string]::IsNullOrWhiteSpace($stagedRoot)) {
-            throw "PowerShell stage manifest has no StagedRoot: $stagePath"
-        }
+        $stagedCandidate = Join-Path $stagedRoot 'pwsh.exe'
+        Assert-PowerShellExecutable -Path $stagedCandidate `
+            -ExpectedVersion '7.7.1' | Out-Null
 
         $activeCandidate = Join-Path $ActiveRoot 'pwsh.exe'
         Assert-PowerShellExecutable -Path $activeCandidate `
@@ -173,8 +185,11 @@ $success = $swapSucceeded -and (
     TaskName = $TaskName
     TaskAction = $taskAction
     JournalPath = $journalPath
-} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $resultPath `
-    -Encoding utf8
+} | ConvertTo-Json -Depth 4 | ForEach-Object {
+    if ($workRootTrusted) {
+        $_ | Set-Content -LiteralPath $resultPath -Encoding utf8
+    }
+}
 
 if ($success) {
     Write-UpgradeJournal -Message 'PowerShell 7.7.1 apply completed with success.'

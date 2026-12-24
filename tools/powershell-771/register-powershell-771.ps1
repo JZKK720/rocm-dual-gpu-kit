@@ -7,6 +7,10 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
+$ExpectedTaskRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1\tools'
+Assert-PowerShellUpgradePath -Path $TaskRoot `
+    -ExpectedPath $ExpectedTaskRoot -Name 'TaskRoot' | Out-Null
+
 $taskName = 'PowerShell 7.7.1 System Upgrade'
 $systemPwsh = Join-Path $env:SystemRoot `
     'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -59,6 +63,8 @@ foreach ($destination in @(
 }
 Copy-Item -LiteralPath $commonSource -Destination $TaskRoot -Force
 Copy-Item -LiteralPath $applySource -Destination $TaskRoot -Force
+Set-PowerShellUpgradeTreeSecurity -Path $TaskRoot | Out-Null
+Assert-PowerShellUpgradeTreeSecurity -Path $TaskRoot | Out-Null
 
 $action = New-ScheduledTaskAction -Execute $systemPwsh `
     -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$applyScript`""

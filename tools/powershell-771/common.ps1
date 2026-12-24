@@ -75,6 +75,94 @@ function Test-PowerShellAdministrator {
     )
 }
 
+function Assert-PowerShellUpgradePath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ExpectedPath,
+        [Parameter(Mandatory)][string]$Name
+    )
+    if (-not [string]::Equals(
+            $Path,
+            $ExpectedPath,
+            [StringComparison]::OrdinalIgnoreCase
+        )) {
+        throw "$Name must be exactly '$ExpectedPath'; received '$Path'."
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        Path = $Path
+        ExpectedPath = $ExpectedPath
+    }
+}
+
+function Get-PowerShellUpgradeTreeItem {
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        $root = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    } catch {
+        throw "PowerShell upgrade tree not found: $Path"
+    }
+
+    $items = [Collections.Generic.List[object]]::new()
+    $pending = [Collections.Generic.Stack[object]]::new()
+    $pending.Push($root)
+    while ($pending.Count -gt 0) {
+        $item = $pending.Pop()
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "PowerShell upgrade tree contains a reparse point: $($item.FullName)"
+        }
+        $items.Add($item)
+        if ($item.Attributes -band [IO.FileAttributes]::Directory) {
+            $children = @(
+                Get-ChildItem -LiteralPath $item.FullName -Force `
+                    -ErrorAction Stop
+            )
+            foreach ($child in $children) {
+                $pending.Push($child)
+            }
+        }
+    }
+
+    $items.ToArray()
+}
+
+function Get-PowerShellUpgradeSecurityDescriptor {
+    param([Parameter(Mandatory)][bool]$IsDirectory)
+    $systemSid = [Security.Principal.SecurityIdentifier]::new(
+        'S-1-5-18'
+    )
+    $administratorsSid = [Security.Principal.SecurityIdentifier]::new(
+        'S-1-5-32-544'
+    )
+    $acl = if ($IsDirectory) {
+        [Security.AccessControl.DirectorySecurity]::new()
+    } else {
+        [Security.AccessControl.FileSecurity]::new()
+    }
+    $acl.SetOwner($administratorsSid)
+    $acl.SetAccessRuleProtection($true, $false)
+    $inheritance = if ($IsDirectory) {
+        (
+            [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+            [Security.AccessControl.InheritanceFlags]::ObjectInherit
+        )
+    } else {
+        [Security.AccessControl.InheritanceFlags]::None
+    }
+    foreach ($sid in @($systemSid, $administratorsSid)) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            $sid,
+            [Security.AccessControl.FileSystemRights]::FullControl,
+            $inheritance,
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow
+        )
+        $acl.AddAccessRule($rule)
+    }
+    $acl
+}
+
 function Set-PowerShellUpgradeDirectoryAcl {
     [CmdletBinding(SupportsShouldProcess)]
     param([Parameter(Mandatory)][string]$Path)
@@ -86,33 +174,185 @@ function Set-PowerShellUpgradeDirectoryAcl {
         throw "PowerShell upgrade directory is a reparse point: $Path"
     }
 
-    $systemSid = [Security.Principal.SecurityIdentifier]::new(
-        'S-1-5-18'
-    )
-    $administratorsSid = [Security.Principal.SecurityIdentifier]::new(
-        'S-1-5-32-544'
-    )
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetOwner($administratorsSid)
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($sid in @($systemSid, $administratorsSid)) {
-        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
-            $sid,
-            [Security.AccessControl.FileSystemRights]::FullControl,
-            (
-                [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
-                [Security.AccessControl.InheritanceFlags]::ObjectInherit
-            ),
-            [Security.AccessControl.PropagationFlags]::None,
-            [Security.AccessControl.AccessControlType]::Allow
-        )
-        $acl.AddAccessRule($rule)
-    }
+    $acl = Get-PowerShellUpgradeSecurityDescriptor -IsDirectory $true
     if ($PSCmdlet.ShouldProcess(
         $Path,
         'replace the directory ACL with SYSTEM and Administrators access'
     )) {
         Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+    }
+}
+
+function Set-PowerShellUpgradeTreeSecurity {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory)][string]$Path)
+    $items = @(Get-PowerShellUpgradeTreeItem -Path $Path)
+    foreach ($item in $items) {
+        $isDirectory = [bool](
+            $item.Attributes -band [IO.FileAttributes]::Directory
+        )
+        $acl = Get-PowerShellUpgradeSecurityDescriptor `
+            -IsDirectory $isDirectory
+        if ($PSCmdlet.ShouldProcess(
+            $item.FullName,
+            'secure the PowerShell upgrade tree item'
+        )) {
+            Set-Acl -LiteralPath $item.FullName -AclObject $acl `
+                -ErrorAction Stop
+        }
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        Path = $Path
+        ItemCount = $items.Count
+    }
+}
+
+function Assert-PowerShellUpgradeTreeSecurity {
+    param([Parameter(Mandatory)][string]$Path)
+    $items = @(Get-PowerShellUpgradeTreeItem -Path $Path)
+    $allowedSids = @('S-1-5-18', 'S-1-5-32-544')
+    $writeRights =
+        [Security.AccessControl.FileSystemRights]::Write -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        [Security.AccessControl.FileSystemRights]::CreateDirectories -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [Security.AccessControl.FileSystemRights]::Modify -bor
+        [Security.AccessControl.FileSystemRights]::FullControl
+
+    for ($index = 0; $index -lt $items.Count; $index++) {
+        $item = $items[$index]
+        $acl = Get-Acl -LiteralPath $item.FullName -ErrorAction Stop
+        if ($index -eq 0 -and -not $acl.AreAccessRulesProtected) {
+            throw (
+                "PowerShell upgrade tree ACL inheritance is not protected: " +
+                $item.FullName
+            )
+        }
+        $ownerSid = $acl.GetOwner(
+            [Security.Principal.SecurityIdentifier]
+        ).Value
+        if ($ownerSid -notin $allowedSids) {
+            throw (
+                "PowerShell upgrade tree has an unauthorized owner " +
+                "'$ownerSid': $($item.FullName)"
+            )
+        }
+        foreach ($rule in @($acl.Access)) {
+            if ($rule.AccessControlType -ne
+                [Security.AccessControl.AccessControlType]::Allow) {
+                continue
+            }
+            try {
+                $identitySid = $rule.IdentityReference.Translate(
+                    [Security.Principal.SecurityIdentifier]
+                ).Value
+            } catch {
+                throw (
+                    "PowerShell upgrade tree has an unresolved ACL " +
+                    "principal: $($item.FullName)"
+                )
+            }
+            if ($identitySid -in $allowedSids) {
+                continue
+            }
+            if (($rule.FileSystemRights -band $writeRights) -ne 0) {
+                throw (
+                    "PowerShell upgrade tree grants $identitySid write access: " +
+                    $item.FullName
+                )
+            }
+        }
+    }
+
+    [pscustomobject]@{
+        Success = $true
+        Path = $Path
+        ItemCount = $items.Count
+    }
+}
+
+function Assert-PowerShellStageManifest {
+    param([Parameter(Mandatory)][string]$Path)
+    $expectedWorkRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1'
+    $expectedStagePath = Join-Path $expectedWorkRoot 'stage.json'
+    $expectedStagedRoot = 'C:\Program Files\PowerShell\7.7.1-staged'
+    $expectedArchivePath = Join-Path $expectedWorkRoot `
+        'PowerShell-7.7.1-win-x64.zip'
+    $expectedUrl = 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip'
+    $expectedSha256 = '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48'
+
+    Assert-PowerShellUpgradePath -Path $Path `
+        -ExpectedPath $expectedStagePath -Name 'StagePath' | Out-Null
+    try {
+        $stageItem = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    } catch {
+        throw "PowerShell stage manifest not found: $Path"
+    }
+    if ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "PowerShell stage manifest is a reparse point: $Path"
+    }
+    if ($stageItem.Attributes -band [IO.FileAttributes]::Directory) {
+        throw "PowerShell stage manifest is not a regular file: $Path"
+    }
+
+    Assert-PowerShellUpgradeTreeSecurity -Path $expectedWorkRoot | Out-Null
+    try {
+        $stage = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "PowerShell stage manifest is invalid JSON: $($_.Exception.Message)"
+    }
+    $expectedProperties = @(
+        'ArchivePath', 'Created', 'Sha256', 'SourceUrl', 'StagedRoot', 'Version'
+    )
+    $actualProperties = @(
+        $stage.PSObject.Properties.Name | Sort-Object
+    )
+    if (@(Compare-Object $expectedProperties $actualProperties).Count -ne 0) {
+        throw 'PowerShell stage manifest properties are not exact.'
+    }
+    if ([string]$stage.Version -cne '7.7.1') {
+        throw "Unexpected PowerShell stage version: $($stage.Version)"
+    }
+    if ([string]$stage.SourceUrl -cne $expectedUrl) {
+        throw "Unexpected PowerShell stage source URL: $($stage.SourceUrl)"
+    }
+    if ([string]$stage.Sha256 -cne $expectedSha256) {
+        throw "Unexpected PowerShell stage SHA256: $($stage.Sha256)"
+    }
+    Assert-PowerShellUpgradePath -Path ([string]$stage.ArchivePath) `
+        -ExpectedPath $expectedArchivePath -Name 'ArchivePath' | Out-Null
+    Assert-PowerShellUpgradePath -Path ([string]$stage.StagedRoot) `
+        -ExpectedPath $expectedStagedRoot -Name 'StagedRoot' | Out-Null
+    $parsedCreated = [DateTimeOffset]::MinValue
+    if (-not [DateTimeOffset]::TryParse(
+            [string]$stage.Created,
+            [ref]$parsedCreated
+        )) {
+        throw "PowerShell stage manifest has invalid Created value: $($stage.Created)"
+    }
+    Assert-PowerShellUpgradeTreeSecurity -Path $expectedStagedRoot |
+        Out-Null
+
+    [pscustomobject]@{
+        Success = $true
+        StagePath = $Path
+        WorkRoot = $expectedWorkRoot
+        StagedRoot = $expectedStagedRoot
+        ArchivePath = $expectedArchivePath
+        Version = [string]$stage.Version
+        SourceUrl = [string]$stage.SourceUrl
+        Sha256 = [string]$stage.Sha256
+        Created = [string]$stage.Created
     }
 }
 

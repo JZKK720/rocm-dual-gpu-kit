@@ -163,6 +163,303 @@ Describe 'Set-PowerShellUpgradeDirectoryAcl' {
     }
 }
 
+Describe 'PowerShell upgrade path and tree security' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+    }
+
+    It 'accepts only the exact production task root' {
+        $taskRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1\tools'
+
+        $result = Assert-PowerShellUpgradePath -Path $taskRoot `
+            -ExpectedPath $taskRoot -Name 'TaskRoot'
+
+        $result.Path | Should -BeExactly $taskRoot
+        $result.ExpectedPath | Should -BeExactly $taskRoot
+
+        {
+            Assert-PowerShellUpgradePath `
+                -Path 'C:\ProgramData\PowerShell-Upgrade\other\tools' `
+                -ExpectedPath $taskRoot -Name 'TaskRoot'
+        } | Should -Throw -ExpectedMessage '*TaskRoot*'
+    }
+
+    It 'rejects a reparse-point directory' {
+        $path = Join-Path $TestDrive 'reparse-root'
+        New-Item $path -ItemType Directory -Force | Out-Null
+        Mock Get-Item {
+            [pscustomobject]@{
+                FullName = $path
+                PSIsContainer = $true
+                Attributes = [IO.FileAttributes]::Directory -bor `
+                    [IO.FileAttributes]::ReparsePoint
+            }
+        }
+
+        { Assert-PowerShellUpgradeTreeSecurity -Path $path } |
+            Should -Throw -ExpectedMessage '*reparse point*'
+    }
+
+    It 'rejects a reparse-point file' {
+        $path = Join-Path $TestDrive 'reparse-file.dll'
+        Set-Content -LiteralPath $path -Value 'fake'
+        Mock Get-Item {
+            [pscustomobject]@{
+                FullName = $path
+                PSIsContainer = $false
+                Attributes = [IO.FileAttributes]::Archive -bor `
+                    [IO.FileAttributes]::ReparsePoint
+            }
+        }
+
+        { Assert-PowerShellUpgradeTreeSecurity -Path $path } |
+            Should -Throw -ExpectedMessage '*reparse point*'
+    }
+
+    It 'rejects a tree ACL that grants another principal write access' {
+        $root = Join-Path $TestDrive 'insecure-tree'
+        $file = Join-Path $root 'System.Management.Automation.dll'
+        New-Item $root -ItemType Directory -Force | Out-Null
+        Set-Content -LiteralPath $file -Value 'fake'
+        $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+        $administratorsSid = [Security.Principal.SecurityIdentifier]::new(
+            'S-1-5-32-544'
+        )
+        $usersSid = [Security.Principal.SecurityIdentifier]::new(
+            'S-1-5-32-545'
+        )
+        Mock Get-Acl {
+            $acl = if ((Get-Item -LiteralPath $LiteralPath).PSIsContainer) {
+                [Security.AccessControl.DirectorySecurity]::new()
+            } else {
+                [Security.AccessControl.FileSecurity]::new()
+            }
+            $acl.SetOwner($administratorsSid)
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($sid in @($systemSid, $administratorsSid)) {
+                $inheritance = if (
+                    (Get-Item -LiteralPath $LiteralPath).PSIsContainer
+                ) {
+                    (
+                        [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+                        [Security.AccessControl.InheritanceFlags]::ObjectInherit
+                    )
+                } else {
+                    [Security.AccessControl.InheritanceFlags]::None
+                }
+                $acl.AddAccessRule(
+                    [Security.AccessControl.FileSystemAccessRule]::new(
+                        $sid,
+                        [Security.AccessControl.FileSystemRights]::FullControl,
+                        $inheritance,
+                        [Security.AccessControl.PropagationFlags]::None,
+                        [Security.AccessControl.AccessControlType]::Allow
+                    )
+                )
+            }
+            if ($LiteralPath -eq $file) {
+                $acl.AddAccessRule(
+                    [Security.AccessControl.FileSystemAccessRule]::new(
+                        $usersSid,
+                        [Security.AccessControl.FileSystemRights]::Modify,
+                        [Security.AccessControl.InheritanceFlags]::None,
+                        [Security.AccessControl.PropagationFlags]::None,
+                        [Security.AccessControl.AccessControlType]::Allow
+                    )
+                )
+            }
+            $acl
+        }
+
+        { Assert-PowerShellUpgradeTreeSecurity -Path $root } |
+            Should -Throw -ExpectedMessage '*write access*'
+    }
+
+    It 'accepts a non-reparse tree secured to SYSTEM and Administrators' {
+        $root = Join-Path $TestDrive 'secured-tree'
+        $file = Join-Path $root 'pwsh.exe'
+        New-Item $root -ItemType Directory -Force | Out-Null
+        Set-Content -LiteralPath $file -Value 'fake'
+        $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+        $administratorsSid = [Security.Principal.SecurityIdentifier]::new(
+            'S-1-5-32-544'
+        )
+        Mock Get-Acl {
+            $isDirectory = (Get-Item -LiteralPath $LiteralPath).PSIsContainer
+            $acl = if ($isDirectory) {
+                [Security.AccessControl.DirectorySecurity]::new()
+            } else {
+                [Security.AccessControl.FileSecurity]::new()
+            }
+            $acl.SetOwner($administratorsSid)
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($sid in @($systemSid, $administratorsSid)) {
+                $inheritance = if ($isDirectory) {
+                    (
+                        [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+                        [Security.AccessControl.InheritanceFlags]::ObjectInherit
+                    )
+                } else {
+                    [Security.AccessControl.InheritanceFlags]::None
+                }
+                $acl.AddAccessRule(
+                    [Security.AccessControl.FileSystemAccessRule]::new(
+                        $sid,
+                        [Security.AccessControl.FileSystemRights]::FullControl,
+                        $inheritance,
+                        [Security.AccessControl.PropagationFlags]::None,
+                        [Security.AccessControl.AccessControlType]::Allow
+                    )
+                )
+            }
+            $acl
+        }
+
+        {
+            Assert-PowerShellUpgradeTreeSecurity -Path $root
+        } | Should -Not -Throw
+    }
+
+    It 'secures every directory and file in a copied tree' {
+        $root = Join-Path $TestDrive 'set-secured-tree'
+        $file = Join-Path $root 'common.ps1'
+        New-Item $root -ItemType Directory -Force | Out-Null
+        Set-Content -LiteralPath $file -Value 'function Test {}'
+        $capture = [Collections.Generic.List[object]]::new()
+        Mock Set-Acl {
+            $capture.Add(
+                [pscustomobject]@{
+                    Path = $LiteralPath
+                    Acl = $AclObject
+                }
+            )
+        }
+
+        $result = Set-PowerShellUpgradeTreeSecurity -Path $root
+
+        $result.ItemCount | Should -Be 2
+        Should -Invoke Set-Acl -Times 2 -Exactly
+        $capture.Path | Should -Contain $root
+        $capture.Path | Should -Contain $file
+        $capture.Acl | ForEach-Object {
+            $_.AreAccessRulesProtected | Should -BeTrue
+            $_.GetOwner(
+                [Security.Principal.SecurityIdentifier]
+            ).Value | Should -Be 'S-1-5-32-544'
+            $rules = @($_.Access)
+            $rules.Count | Should -Be 2
+            $rules | ForEach-Object {
+                $_.FileSystemRights | Should -Be 'FullControl'
+                $_.AccessControlType | Should -Be 'Allow'
+            }
+        }
+    }
+}
+
+Describe 'Assert-PowerShellStageManifest' {
+    BeforeEach {
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        $script:stagePath =
+            'C:\ProgramData\PowerShell-Upgrade\7.7.1\stage.json'
+        $script:validStage = [ordered]@{
+            Version = '7.7.1'
+            SourceUrl = 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip'
+            Sha256 = '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48'
+            ArchivePath = 'C:\ProgramData\PowerShell-Upgrade\7.7.1\PowerShell-7.7.1-win-x64.zip'
+            StagedRoot = 'C:\Program Files\PowerShell\7.7.1-staged'
+            Created = '2026-12-24T11:30:12.0830000+07:00'
+        }
+        Mock Get-Item {
+            [pscustomobject]@{
+                FullName = $stagePath
+                PSIsContainer = $false
+                Attributes = [IO.FileAttributes]::Archive
+            }
+        }
+        Mock Get-Content {
+            $validStage | ConvertTo-Json
+        }
+        Mock Assert-PowerShellUpgradeTreeSecurity {
+            [pscustomobject]@{
+                Success = $true
+                Path = $Path
+            }
+        }
+    }
+
+    It 'rejects a tampered stage manifest field' -TestCases @(
+        @{
+            Field = 'Version'
+            Value = '7.7.2'
+            Message = '*stage version*'
+        },
+        @{
+            Field = 'SourceUrl'
+            Value = 'https://example.invalid/PowerShell.zip'
+            Message = '*source URL*'
+        },
+        @{
+            Field = 'Sha256'
+            Value = ('0' * 64)
+            Message = '*SHA256*'
+        },
+        @{
+            Field = 'StagedRoot'
+            Value = 'C:\temp\PowerShell\7.7.1-staged'
+            Message = '*StagedRoot*'
+        }
+    ) {
+        param($Field, $Value, $Message)
+        $tampered = [ordered]@{}
+        foreach ($entry in $validStage.GetEnumerator()) {
+            $tampered[$entry.Key] = $entry.Value
+        }
+        $tampered[$Field] = $Value
+        Mock Get-Content { $tampered | ConvertTo-Json }
+
+        { Assert-PowerShellStageManifest -Path $stagePath } |
+            Should -Throw -ExpectedMessage $Message
+    }
+
+    It 'rejects a stage manifest reparse point before reading it' {
+        Mock Get-Item {
+            [pscustomobject]@{
+                FullName = $stagePath
+                PSIsContainer = $false
+                Attributes = [IO.FileAttributes]::Archive -bor `
+                    [IO.FileAttributes]::ReparsePoint
+            }
+        }
+
+        { Assert-PowerShellStageManifest -Path $stagePath } |
+            Should -Throw -ExpectedMessage '*reparse point*'
+        Should -Invoke Get-Content -Times 0 -Exactly
+    }
+
+    It 'rejects an unsecured staged tree' {
+        Mock Assert-PowerShellUpgradeTreeSecurity {
+            if ($Path -eq 'C:\Program Files\PowerShell\7.7.1-staged') {
+                throw 'staged tree has write access for an unauthorized principal'
+            }
+        }
+
+        { Assert-PowerShellStageManifest -Path $stagePath } |
+            Should -Throw -ExpectedMessage '*unauthorized principal*'
+    }
+
+    It 'accepts the exact manifest and secured production trees' {
+        $result = Assert-PowerShellStageManifest -Path $stagePath
+
+        $result.Success | Should -BeTrue
+        $result.StagePath | Should -BeExactly $stagePath
+        $result.StagedRoot |
+            Should -BeExactly 'C:\Program Files\PowerShell\7.7.1-staged'
+        Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 2 -Exactly
+    }
+}
+
 Describe 'Assert-StagedPowerShell' {
     BeforeEach {
         $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -426,6 +723,16 @@ Describe 'PowerShell 7.7.1 stage manifest' {
         $script | Should -Match 'Assert-StagedPowerShell'
     }
 
+    It 'pins and secures both production staging trees' {
+        $script = Get-Content -LiteralPath $StageScript -Raw
+
+        $script | Should -Match 'C:\\ProgramData\\PowerShell-Upgrade\\7\.7\.1'
+        $script | Should -Match 'C:\\Program Files\\PowerShell\\7\.7\.1-staged'
+        $script | Should -Match 'Assert-PowerShellUpgradePath'
+        $script | Should -Match 'Set-PowerShellUpgradeTreeSecurity'
+        $script | Should -Match 'Assert-PowerShellUpgradeTreeSecurity'
+    }
+
     It 'defines stage.json with the verified source and destination' {
         Test-Path -LiteralPath $StageScript | Should -BeTrue
         $script = Get-Content -LiteralPath $StageScript -Raw
@@ -441,19 +748,32 @@ Describe 'PowerShell 7.7.1 stage manifest' {
     It 'applies a verified stage in download, hash, extract, and validate order' {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
-        $workRoot = Join-Path $TestDrive 'apply-stage-work'
-        $stagedRoot = Join-Path $TestDrive 'apply-stage-output\7.7.1-staged'
+        $workRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1'
+        $stagedRoot = 'C:\Program Files\PowerShell\7.7.1-staged'
         $archivePath = Join-Path $workRoot 'PowerShell-7.7.1-win-x64.zip'
         $extractPath = Join-Path $workRoot 'extract'
         $pwshPath = Join-Path $extractPath 'pwsh.exe'
+        $manifestPath = Join-Path $workRoot 'stage.json'
         $downloadUrl = 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip'
         $expectedSha256 = '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48'
         $fixedCreated = [datetime]'2026-12-24T11:30:12.0830000'
         $events = [System.Collections.Generic.List[string]]::new()
+        $capture = @{ Manifest = $null }
 
+        Mock New-Item {}
+        Mock Remove-Item {}
+        Mock Test-Path { $false }
+        Mock Move-Item {
+            $events.Add('move')
+        }
+        Mock Set-PowerShellUpgradeTreeSecurity {
+            $events.Add("secure:$Path")
+        }
+        Mock Assert-PowerShellUpgradeTreeSecurity {
+            $events.Add("assert:$Path")
+        }
         Mock Invoke-WebRequest {
             $events.Add('download')
-            Set-Content -LiteralPath $OutFile -Value 'fake archive'
         }
         Mock Assert-PowerShellArchive {
             $events.Add('hash')
@@ -467,10 +787,6 @@ Describe 'PowerShell 7.7.1 stage manifest' {
 
         Mock Expand-Archive {
             $events.Add('extract')
-            New-Item -Path $DestinationPath -ItemType Directory -Force |
-                Out-Null
-            Set-Content -LiteralPath (Join-Path $DestinationPath 'pwsh.exe') `
-                -Value 'fake staged verifier'
         }
         Mock Assert-StagedPowerShell {
             $events.Add('validate')
@@ -482,11 +798,33 @@ Describe 'PowerShell 7.7.1 stage manifest' {
                 SignerSubject = 'CN=Microsoft Corporation'
             }
         }
+        Mock Set-Content {
+            $capture.Manifest = @($Value) -join [Environment]::NewLine
+        } -ParameterFilter { $LiteralPath -eq $manifestPath }
+        Mock Assert-PowerShellStageManifest {
+            $events.Add('manifest')
+            [pscustomobject]@{
+                Success = $true
+                StagePath = $Path
+                StagedRoot = $stagedRoot
+            }
+        }
         Mock Get-Date { $fixedCreated }
 
-        . $StageScript -WorkRoot $workRoot -StagedRoot $stagedRoot -Apply
+        . $StageScript -Apply
 
-        ($events -join ',') | Should -Be 'download,hash,extract,validate'
+        $events.IndexOf('download') |
+            Should -BeLessThan $events.IndexOf('hash')
+        $events.IndexOf('hash') |
+            Should -BeLessThan $events.IndexOf('extract')
+        $events.IndexOf("secure:$extractPath") |
+            Should -BeLessThan $events.IndexOf('validate')
+        $events.IndexOf("assert:$extractPath") |
+            Should -BeLessThan $events.IndexOf('validate')
+        $events.IndexOf('validate') |
+            Should -BeLessThan $events.IndexOf('move')
+        $events.IndexOf("secure:$stagedRoot") |
+            Should -BeGreaterThan $events.IndexOf('move')
         Should -Invoke Invoke-WebRequest -Times 1 -Exactly `
             -ParameterFilter {
                 $Uri -eq $downloadUrl -and $OutFile -eq $archivePath
@@ -503,12 +841,19 @@ Describe 'PowerShell 7.7.1 stage manifest' {
             }
         Should -Invoke Assert-StagedPowerShell -Times 1 -Exactly `
             -ParameterFilter { $Path -eq $pwshPath }
-        Test-Path -LiteralPath (Join-Path $stagedRoot 'pwsh.exe') |
-            Should -BeTrue
-        $manifestPath = Join-Path $workRoot 'stage.json'
-        Test-Path -LiteralPath $manifestPath | Should -BeTrue
-        $manifestJson = Get-Content -LiteralPath $manifestPath -Raw
-        $manifest = $manifestJson | ConvertFrom-Json
+        Should -Invoke Set-PowerShellUpgradeTreeSecurity -Times 2 -Exactly `
+            -ParameterFilter { $Path -eq $workRoot }
+        Should -Invoke Set-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $extractPath }
+        Should -Invoke Set-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $stagedRoot }
+        Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $extractPath }
+        Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $stagedRoot }
+        Should -Invoke Assert-PowerShellStageManifest -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $manifestPath }
+        $manifest = $capture.Manifest | ConvertFrom-Json
         ($manifest.PSObject.Properties.Name | Sort-Object) -join ',' |
             Should -Be 'ArchivePath,Created,Sha256,SourceUrl,StagedRoot,Version'
         $manifest.Version | Should -BeExactly '7.7.1'
@@ -516,7 +861,7 @@ Describe 'PowerShell 7.7.1 stage manifest' {
         $manifest.Sha256 | Should -BeExactly $expectedSha256
         $manifest.ArchivePath | Should -BeExactly $archivePath
         $manifest.StagedRoot | Should -BeExactly $stagedRoot
-        $manifestJson |
+        $capture.Manifest |
             Should -Match (
                 '"Created"\s*:\s*"' +
                 [regex]::Escape($fixedCreated.ToString('o')) +
@@ -525,16 +870,20 @@ Describe 'PowerShell 7.7.1 stage manifest' {
     }
 
     It 'is dry-run by default and does not download without -Apply' {
-        $workRoot = Join-Path $TestDrive 'stage-work'
-        $stagedRoot = Join-Path $TestDrive 'stage-output'
+        $repoRoot = Split-Path -Parent $PSScriptRoot
+        . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
+        Mock New-Item {}
+        Mock Set-PowerShellUpgradeTreeSecurity {}
+        Mock Invoke-WebRequest {}
 
-        $out = pwsh -NoProfile -File $StageScript `
-            -WorkRoot $workRoot -StagedRoot $stagedRoot 2>&1
+        $out = . $StageScript
 
-        $LASTEXITCODE | Should -Be 0
         ($out | Out-String) | Should -Match 'DRY-RUN'
-        Test-Path -LiteralPath $workRoot | Should -BeFalse
-        Test-Path -LiteralPath $stagedRoot | Should -BeFalse
+        ($out | Out-String) |
+            Should -Match 'C:\\Program Files\\PowerShell\\7\.7\.1-staged'
+        Should -Invoke New-Item -Times 0 -Exactly
+        Should -Invoke Set-PowerShellUpgradeTreeSecurity -Times 0 -Exactly
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
     }
 }
 Describe 'PowerShell 7.7.1 startup registration' {
@@ -552,31 +901,63 @@ Describe 'PowerShell 7.7.1 startup registration' {
     }
 
     It 'is dry-run by default and creates no task tools directory' {
-        $taskRoot = Join-Path $TestDrive 'dry-run-tools'
+        Mock New-Item {}
+        Mock Copy-Item {}
+        Mock Register-ScheduledTask {}
 
-        $out = pwsh -NoProfile -File $RegisterScript -TaskRoot $taskRoot 2>&1
+        $out = . $RegisterScript
 
-        $LASTEXITCODE | Should -Be 0
         ($out | Out-String) | Should -Match 'DRY-RUN'
-        Test-Path -LiteralPath $taskRoot | Should -BeFalse
+        ($out | Out-String) |
+            Should -Match 'C:\\ProgramData\\PowerShell-Upgrade\\7\.7\.1\\tools'
+        Should -Invoke New-Item -Times 0 -Exactly
+        Should -Invoke Copy-Item -Times 0 -Exactly
+        Should -Invoke Register-ScheduledTask -Times 0 -Exactly
+    }
+
+    It 'rejects an arbitrary task root before elevated work' {
+        $taskRoot = Join-Path $TestDrive 'attacker-selected-tools'
+        Mock New-Item {}
+        Mock Register-ScheduledTask {}
+
+        {
+            . $RegisterScript -TaskRoot $taskRoot -Apply
+        } | Should -Throw -ExpectedMessage '*TaskRoot*'
+        Should -Invoke New-Item -Times 0 -Exactly
+        Should -Invoke Register-ScheduledTask -Times 0 -Exactly
     }
 
     It 'copies the apply tools and registers one SYSTEM startup task with -Apply' {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         . (Join-Path $repoRoot 'tools\powershell-771\common.ps1')
-        $upgradeRoot = Join-Path $TestDrive 'ProgramData\PowerShell-Upgrade'
-        $taskRoot = Join-Path $upgradeRoot '7.7.1\tools'
+        $upgradeRoot = 'C:\ProgramData\PowerShell-Upgrade'
+        $taskRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1\tools'
         $taskName = 'PowerShell 7.7.1 System Upgrade'
         $expectedApply = Join-Path $taskRoot 'apply-powershell-771.ps1'
+        $commonSource = Join-Path $repoRoot `
+            'tools\powershell-771\common.ps1'
+        $applySource = Join-Path $repoRoot `
+            'tools\powershell-771\apply-powershell-771.ps1'
         $capture = @{
             Registration = $null
             SecuredPaths = [Collections.Generic.List[string]]::new()
+            TreePaths = [Collections.Generic.List[string]]::new()
         }
         $expectedApplyPattern = [regex]::Escape($expectedApply)
         Mock Test-PowerShellAdministrator { $true }
+        Mock Test-Path {
+            $LiteralPath -in @($commonSource, $applySource)
+        }
+        Mock New-Item {}
+        Mock Remove-Item {}
+        Mock Copy-Item {}
         Mock Set-PowerShellUpgradeDirectoryAcl {
             $capture.SecuredPaths.Add($Path)
         }
+        Mock Set-PowerShellUpgradeTreeSecurity {
+            $capture.TreePaths.Add($Path)
+        }
+        Mock Assert-PowerShellUpgradeTreeSecurity {}
         Mock Register-ScheduledTask {
             $capture.Registration = [pscustomobject]@{
                 TaskName = $TaskName
@@ -587,17 +968,21 @@ Describe 'PowerShell 7.7.1 startup registration' {
             }
         }
 
-        . $RegisterScript -TaskRoot $taskRoot -Apply
+        . $RegisterScript -Apply
 
-        Test-Path -LiteralPath (Join-Path $taskRoot 'common.ps1') |
-            Should -BeTrue
-        Test-Path -LiteralPath $expectedApply | Should -BeTrue
         $capture.SecuredPaths |
             Should -Be @(
                 $upgradeRoot,
                 (Join-Path $upgradeRoot '7.7.1'),
                 $taskRoot
             )
+        $capture.TreePaths | Should -Be @($taskRoot)
+        Should -Invoke Copy-Item -Times 2 -Exactly `
+            -ParameterFilter { $Destination -eq $taskRoot }
+        Should -Invoke Set-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $taskRoot }
+        Should -Invoke Assert-PowerShellUpgradeTreeSecurity -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $taskRoot }
         Should -Invoke Register-ScheduledTask -Times 1 -Exactly `
             -ParameterFilter { $TaskName -eq $taskName }
         $capture.Registration.Action.Execute |
@@ -618,32 +1003,47 @@ Describe 'PowerShell 7.7.1 startup apply' {
         $CommonScript = Join-Path $RepoRoot 'tools\powershell-771\common.ps1'
     }
 
-    It 'verifies 7.7.1 and unregisters its task' {
-        $text = Get-Content $ApplyScript -Raw
-
-        $text | Should -Match 'Invoke-PowerShellSwap'
-        $text | Should -Match "'7.7.1'"
-        $text | Should -Match 'Unregister-ScheduledTask'
-    }
-
-    It 'journals a successful swap and unregisters the one-time task' {
+    BeforeEach {
         . $CommonScript
-        $workRoot = Join-Path $TestDrive 'apply-success-work'
-        $activeRoot = Join-Path $TestDrive 'apply-success\PowerShell\7'
-        $stagedRoot = Join-Path $TestDrive 'apply-success\PowerShell\7.7.1-staged'
-        $taskName = 'PowerShell 7.7.1 Test Apply'
-        $fixedNow = [datetime]'2026-12-24T12:34:56.789'
-        $expectedBackup = Join-Path (Split-Path -Parent $activeRoot) `
-            '7.6.11-backup-20261224-123456789'
-        New-Item $workRoot,$activeRoot,$stagedRoot -ItemType Directory -Force |
-            Out-Null
-        @{
-            Version = '7.7.1'
-            StagedRoot = $stagedRoot
-        } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workRoot 'stage.json') `
-                -Encoding utf8
-        Mock Get-Date { $fixedNow }
+        $workRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1'
+        $activeRoot = 'C:\Program Files\PowerShell\7'
+        $stagedRoot = 'C:\Program Files\PowerShell\7.7.1-staged'
+        $taskName = 'PowerShell 7.7.1 System Upgrade'
+        $stagePath = Join-Path $workRoot 'stage.json'
+        $capture = @{
+            Result = $null
+            Journal = [Collections.Generic.List[string]]::new()
+            VerifiedPaths = [Collections.Generic.List[string]]::new()
+        }
+        Mock Get-Item {
+            [pscustomobject]@{
+                FullName = $workRoot
+                Attributes = [IO.FileAttributes]::Directory
+            }
+        } -ParameterFilter { $LiteralPath -eq $workRoot }
+        Mock Assert-PowerShellUpgradeTreeSecurity {
+            [pscustomobject]@{
+                Success = $true
+                Path = $Path
+            }
+        }
+        Mock Assert-PowerShellStageManifest {
+            [pscustomobject]@{
+                Success = $true
+                StagePath = $Path
+                WorkRoot = 'C:\ProgramData\PowerShell-Upgrade\7.7.1'
+                StagedRoot = 'C:\Program Files\PowerShell\7.7.1-staged'
+                Version = '7.7.1'
+            }
+        }
+        Mock Assert-PowerShellExecutable {
+            $capture.VerifiedPaths.Add("$Path=$ExpectedVersion")
+            [pscustomobject]@{
+                Success = $true
+                Path = $Path
+                Version = $ExpectedVersion
+            }
+        }
         Mock Invoke-PowerShellSwap {
             [pscustomobject]@{
                 Success = $true
@@ -654,21 +1054,94 @@ Describe 'PowerShell 7.7.1 startup apply' {
                 RollbackError = $null
             }
         }
-        $verifiedPaths = [Collections.Generic.List[string]]::new()
-        Mock Assert-PowerShellExecutable {
-            $verifiedPaths.Add("$Path=$ExpectedVersion")
-            [pscustomobject]@{
-                Success = $true
-                Path = $Path
-                Version = $ExpectedVersion
-            }
+        Mock Add-Content {
+            $capture.Journal.Add([string]$Value)
         }
+        Mock Set-Content {
+            $capture.Result = @($Value) -join [Environment]::NewLine
+        } -ParameterFilter { $LiteralPath -eq (Join-Path $workRoot 'result.json') }
         Mock Disable-ScheduledTask {}
         Mock Unregister-ScheduledTask {}
+    }
 
-        . $ApplyScript -WorkRoot $workRoot -ActiveRoot $activeRoot `
-            -TaskName $taskName
+    It 'verifies 7.7.1 and unregisters its task' {
+        $text = Get-Content $ApplyScript -Raw
 
+        $text | Should -Match 'Assert-PowerShellStageManifest'
+        $text | Should -Match 'Invoke-PowerShellSwap'
+        $text | Should -Match "'7.7.1'"
+        $text | Should -Match 'Unregister-ScheduledTask'
+    }
+
+    It 'rejects an arbitrary apply work root before task or swap work' {
+        $alternateWorkRoot = Join-Path $TestDrive 'attacker-work'
+
+        {
+            . $ApplyScript -WorkRoot $alternateWorkRoot
+        } | Should -Throw -ExpectedMessage '*WorkRoot*'
+        Should -Invoke Disable-ScheduledTask -Times 0 -Exactly
+        Should -Invoke Invoke-PowerShellSwap -Times 0 -Exactly
+    }
+
+    It 'rejects an arbitrary active root before task or swap work' {
+        $alternateActiveRoot = Join-Path $TestDrive 'attacker-active'
+
+        {
+            . $ApplyScript -ActiveRoot $alternateActiveRoot
+        } | Should -Throw -ExpectedMessage '*ActiveRoot*'
+        Should -Invoke Disable-ScheduledTask -Times 0 -Exactly
+        Should -Invoke Invoke-PowerShellSwap -Times 0 -Exactly
+    }
+
+    It 'rejects an arbitrary task name before cleanup work' {
+        {
+            . $ApplyScript -TaskName 'Attacker Selected Task'
+        } | Should -Throw -ExpectedMessage '*TaskName*'
+        Should -Invoke Disable-ScheduledTask -Times 0 -Exactly
+        Should -Invoke Unregister-ScheduledTask -Times 0 -Exactly
+        Should -Invoke Invoke-PowerShellSwap -Times 0 -Exactly
+    }
+
+    It 'validates the stage manifest before executing staged PowerShell' {
+        $text = Get-Content $ApplyScript -Raw
+        $manifestPosition = $text.IndexOf('Assert-PowerShellStageManifest')
+        $stagedVerifyPosition = $text.IndexOf(
+            'Assert-PowerShellExecutable',
+            $manifestPosition
+        )
+
+        $manifestPosition | Should -BeGreaterOrEqual 0
+        $stagedVerifyPosition | Should -BeGreaterThan $manifestPosition
+    }
+
+    It 'does not execute staged PowerShell when manifest validation fails' {
+        Mock Assert-PowerShellStageManifest {
+            throw 'tampered stage manifest SHA256'
+        }
+
+        {
+            . $ApplyScript
+        } | Should -Throw -ExpectedMessage '*tampered stage manifest*'
+
+        Should -Invoke Assert-PowerShellExecutable -Times 0 -Exactly
+        Should -Invoke Invoke-PowerShellSwap -Times 0 -Exactly
+        Should -Invoke Disable-ScheduledTask -Times 1 -Exactly `
+            -ParameterFilter { $TaskName -eq $taskName }
+        $result = $capture.Result | ConvertFrom-Json
+        $result.Success | Should -BeFalse
+        $result.Error | Should -Match 'tampered stage manifest'
+    }
+
+    It 'journals a successful swap and unregisters the one-time task' {
+        $fixedNow = [datetime]'2026-12-24T12:34:56.789'
+        $expectedBackup = Join-Path (Split-Path -Parent $activeRoot) `
+            '7.6.11-backup-20261224-123456789'
+        Mock Get-Date { $fixedNow }
+
+        . $ApplyScript
+
+        Should -Invoke Assert-PowerShellStageManifest -Times 1 -Exactly `
+            -ParameterFilter { $Path -eq $stagePath }
         Should -Invoke Invoke-PowerShellSwap -Times 1 -Exactly `
             -ParameterFilter {
                 $ActiveRoot -eq $activeRoot -and
@@ -676,37 +1149,25 @@ Describe 'PowerShell 7.7.1 startup apply' {
                 $BackupRoot -eq $expectedBackup -and
                 $Verify -is [scriptblock]
             }
-        $verifiedPaths |
+        $capture.VerifiedPaths |
+            Should -Contain "$(Join-Path $stagedRoot 'pwsh.exe')=7.7.1"
+        $capture.VerifiedPaths |
             Should -Contain "$(Join-Path $activeRoot 'pwsh.exe')=7.6.11"
         Should -Invoke Unregister-ScheduledTask -Times 1 -Exactly `
             -ParameterFilter { $TaskName -eq $taskName }
         Should -Invoke Disable-ScheduledTask -Times 0 -Exactly
-        $result = Get-Content -LiteralPath (Join-Path $workRoot 'result.json') `
-            -Raw | ConvertFrom-Json
+        $result = $capture.Result | ConvertFrom-Json
         $result.Success | Should -BeTrue
         $result.Version | Should -Be '7.7.1'
         $result.BackupRoot | Should -Be $expectedBackup
-        Get-Content -LiteralPath (Join-Path $workRoot 'journal.log') -Raw |
+        ($capture.Journal -join [Environment]::NewLine) |
             Should -Match 'success'
     }
 
     It 'disables the task and preserves the backup journal on failure' {
-        . $CommonScript
-        $workRoot = Join-Path $TestDrive 'apply-failure-work'
-        $activeRoot = Join-Path $TestDrive 'apply-failure\PowerShell\7'
-        $stagedRoot = Join-Path $TestDrive 'apply-failure\PowerShell\7.7.1-staged'
-        $taskName = 'PowerShell 7.7.1 Failed Test Apply'
         $fixedNow = [datetime]'2026-12-24T13:45:12.345'
         $expectedBackup = Join-Path (Split-Path -Parent $activeRoot) `
             '7.6.11-backup-20261224-134512345'
-        New-Item $workRoot,$activeRoot,$stagedRoot,$expectedBackup `
-            -ItemType Directory -Force | Out-Null
-        @{
-            Version = '7.7.1'
-            StagedRoot = $stagedRoot
-        } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workRoot 'stage.json') `
-                -Encoding utf8
         Mock Get-Date { $fixedNow }
         Mock Invoke-PowerShellSwap {
             [pscustomobject]@{
@@ -718,77 +1179,31 @@ Describe 'PowerShell 7.7.1 startup apply' {
                 RollbackError = 'rollback could not move the backup'
             }
         }
-        Mock Assert-PowerShellExecutable {
-            [pscustomobject]@{
-                Success = $true
-                Path = $Path
-                Version = $ExpectedVersion
-            }
-        }
-        Mock Disable-ScheduledTask {}
-        Mock Unregister-ScheduledTask {}
 
         {
-            . $ApplyScript -WorkRoot $workRoot -ActiveRoot $activeRoot `
-                -TaskName $taskName
+            . $ApplyScript
         } | Should -Throw -ExpectedMessage '*verification failed*'
 
         Should -Invoke Disable-ScheduledTask -Times 1 -Exactly `
             -ParameterFilter { $TaskName -eq $taskName }
         Should -Invoke Unregister-ScheduledTask -Times 0 -Exactly
-        Test-Path -LiteralPath $expectedBackup | Should -BeTrue
-        $result = Get-Content -LiteralPath (Join-Path $workRoot 'result.json') `
-            -Raw | ConvertFrom-Json
+        $result = $capture.Result | ConvertFrom-Json
         $result.Success | Should -BeFalse
         $result.Error | Should -Match 'verification failed'
         $result.BackupRoot | Should -Be $expectedBackup
-        $journal = Get-Content -LiteralPath (Join-Path $workRoot 'journal.log') `
-            -Raw
+        $journal = $capture.Journal -join [Environment]::NewLine
         $journal | Should -Match 'failed'
         $journal | Should -Match 'rollback could not move the backup'
     }
 
     It 'disables the task safely when unregister fails after a successful swap' {
-        . $CommonScript
-        $workRoot = Join-Path $TestDrive 'apply-cleanup-work'
-        $activeRoot = Join-Path $TestDrive 'apply-cleanup\PowerShell\7'
-        $stagedRoot = Join-Path $TestDrive 'apply-cleanup\PowerShell\7.7.1-staged'
-        $taskName = 'PowerShell 7.7.1 Cleanup Test'
-        New-Item $workRoot,$activeRoot,$stagedRoot `
-            -ItemType Directory -Force | Out-Null
-        @{
-            Version = '7.7.1'
-            StagedRoot = $stagedRoot
-        } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workRoot 'stage.json') `
-                -Encoding utf8
-        Mock Assert-PowerShellExecutable {
-            [pscustomobject]@{
-                Success = $true
-                Path = $Path
-                Version = $ExpectedVersion
-            }
-        }
-        Mock Invoke-PowerShellSwap {
-            [pscustomobject]@{
-                Success = $true
-                Error = $null
-                ActiveRoot = $ActiveRoot
-                BackupRoot = $BackupRoot
-                RollbackSucceeded = $null
-                RollbackError = $null
-            }
-        }
         Mock Unregister-ScheduledTask { throw 'simulated unregister failure' }
-        Mock Disable-ScheduledTask {}
 
-        { . $ApplyScript -WorkRoot $workRoot -ActiveRoot $activeRoot `
-                -TaskName $taskName } | Should -Not -Throw
+        { . $ApplyScript } | Should -Not -Throw
 
         Should -Invoke Disable-ScheduledTask -Times 1 -Exactly `
             -ParameterFilter { $TaskName -eq $taskName }
-        $result = Get-Content -LiteralPath (Join-Path $workRoot 'result.json') `
-            -Raw | ConvertFrom-Json
+        $result = $capture.Result | ConvertFrom-Json
         $result.Success | Should -BeTrue
         $result.SwapSucceeded | Should -BeTrue
         $result.TaskAction | Should -Be 'Disabled after unregister failure'
@@ -796,32 +1211,18 @@ Describe 'PowerShell 7.7.1 startup apply' {
     }
 
     It 'still disables the task and writes a result when journaling fails' {
-        . $CommonScript
-        $workRoot = Join-Path $TestDrive 'apply-journal-work'
-        $activeRoot = Join-Path $TestDrive 'apply-journal\PowerShell\7'
-        $taskName = 'PowerShell 7.7.1 Journal Test'
-        New-Item $workRoot -ItemType Directory -Force | Out-Null
         Mock Add-Content { throw 'simulated locked journal' }
-        Mock Assert-PowerShellExecutable {
-            [pscustomobject]@{
-                Success = $true
-                Path = $Path
-                Version = $ExpectedVersion
-            }
+        Mock Assert-PowerShellStageManifest {
+            throw 'PowerShell stage manifest not found'
         }
-        Mock Disable-ScheduledTask {}
-        Mock Unregister-ScheduledTask {}
 
         {
-            . $ApplyScript -WorkRoot $workRoot -ActiveRoot $activeRoot `
-                -TaskName $taskName
+            . $ApplyScript
         } | Should -Throw -ExpectedMessage '*stage manifest not found*'
 
         Should -Invoke Disable-ScheduledTask -Times 1 -Exactly `
             -ParameterFilter { $TaskName -eq $taskName }
-        $resultPath = Join-Path $workRoot 'result.json'
-        Test-Path -LiteralPath $resultPath | Should -BeTrue
-        $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+        $result = $capture.Result | ConvertFrom-Json
         $result.Success | Should -BeFalse
         $result.JournalError | Should -Match 'simulated locked journal'
     }
@@ -876,7 +1277,6 @@ Describe 'PowerShell 7.7.1 rollback' {
         $out = & $RollbackScript -BackupRoot $backupRoot `
             -ActiveRoot $activeRoot 2>&1
 
-        $LASTEXITCODE | Should -Be 0
         ($out | Out-String) | Should -Match 'Restored PowerShell 7.6.11'
         (Get-Content -LiteralPath (Join-Path $activeRoot 'version.txt')) |
             Should -Be '7.6.11'
