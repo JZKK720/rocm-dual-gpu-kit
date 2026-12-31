@@ -285,7 +285,8 @@ model on this box: the **Strata engine** (v0.1.40.2, IQ2_XS pack) decodes at
 - **Negative results:** `--mtp-q4` crashes the engine (0xC0000409); `STRATA_PF_FUSED=1` measures **−12% prefill** on gfx1100 despite docs claiming +12%.
 - Phase 4 (iGPU split via `--gpus`) is **Linux-only**; Windows serves one card per model.
 - hipBLASLt calibration tables for gfx1100: +32–82% prefill; verify `fallbacks=0` via `STRATA_HIPBLASLT_VERBOSE=1`.
-- Ops scripts: `preflight-ram.ps1` (50 GB Available), `cap-pagefile.ps1` (dry-run default), `start-strata.ps1` (idempotent + warm-up retry).
+- Ops scripts: `preflight-ram.ps1` (50 GB Available), `cap-pagefile.ps1` (dry-run default), `strata-console.ps1` (the one Strata terminal; the older `start-strata.ps1`, `stop-strata.ps1` and `get-strata-status.ps1` one-command shortcuts were removed in v1.7.0).
+- Strata console: `strata-console.ps1` — the onboarding terminal for the three Strata server roles, in menu order: (1) `qwen4-balanced` Qwen4-35B-A3B Balanced on the 7900 XTX (256K, PRIMARY and startup default), (2) `qwen4-ultra` Qwen4-35B-A3B Ultra layer-split on both cards (`--gpu 0,1`: 7900 XTX main + 8060S helper, 1M), (3) `dsv41` DeepSeek-V4.1-Flash-1214 on both cards split (128K). Menu 1–0 plus `-Action status|devices|gate|roles|plan|start|stop|restart|startdefault|default|help -Role <key|number>`; start/restart stop the other model first (one model at a time), the dsv41 role runs `bench/dsv41/preflight-dsv41.ps1` (`dxgi-budget.py`) first and refuses without PASS. The startup default lives in `.strata-default-profile` beside the Strata checkout and is used by the autoboot wrapper (`-Action startdefault`). Card-aware fallback: the console probes the cards with `strata-device.exe`; with the RX 7900 XTX unplugged, `qwen4-ultra` runs the whole tier on the 8060S alone (`--gpu 0`), while `qwen4-balanced` and `dsv41` are refused rather than quietly run on the wrong card; `-Action startdefault` falls back to `qwen4-ultra` when the startup default cannot run.
 
 Full details: [bench/README.md](bench/README.md).
 
@@ -356,3 +357,5 @@ This kit does not include ROCm, TheRock, HIP SDK, or any AMD binaries. It is a c
 If you fork this kit or reuse it commercially, please retain the `cubecloud Limited` copyright in the file headers, the `LICENSE` file, and the `NOTICE` file.
 
 All scripts in this kit are **parameterized** — they read hardware from `hipInfo` output and adapt. Run `detect-hardware.ps1` first to see what your target box has.
+
+

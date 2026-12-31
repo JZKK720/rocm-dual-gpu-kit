@@ -1,6 +1,6 @@
 {
   "kit_name": "rocm-dual-gpu-kit",
-  "kit_version": "1.5.1",
+  "kit_version": "1.7.0",
   "developed_on": "2026-06-09",
   "copyright": "Copyright 2026 cubecloud Limited (https://cubecloud.io)",
   "license": "Apache-2.0",
@@ -24,11 +24,11 @@
     "dGPU: gfx1100/1101/1102 (RDNA 3, Navi 3x), gfx1200/1201 (RDNA 4) -- check HIP SDK version"
   ],
   "entry_points": {
-    "detect":   "detect-hardware.ps1",
-    "install":  "install-igpu-venv.ps1",
-    "rewire":   "rewire-igpu.ps1",
+    "detect": "detect-hardware.ps1",
+    "install": "install-igpu-venv.ps1",
+    "rewire": "rewire-igpu.ps1",
     "use_dgpu": "activate-dgpu.ps1 / deactivate-dgpu.ps1",
-    "build":    "dgpu-build-template.ps1",
+    "build": "dgpu-build-template.ps1",
     "validate": "validate.ps1",
     "diagnose": "diagnose-connection.ps1",
     "rollback": "rollback-rewire.ps1",
@@ -42,14 +42,36 @@
     "quality_compare": "bench/quality-compare.ps1",
     "preflight_ram": "preflight-ram.ps1",
     "cap_pagefile": "cap-pagefile.ps1",
-    "start_strata": "start-strata.ps1",
-    "stop_strata": "stop-strata.ps1",
-    "strata_status": "get-strata-status.ps1",
+    "strata_console": "strata-console.ps1",
     "start_strata_autoboot": "start-strata-autoboot.ps1",
     "register_strata_autoboot": "register-strata-autoboot.ps1",
     "unregister_strata_autoboot": "unregister-strata-autoboot.ps1"
   },
   "changelog": [
+    {
+      "version": "1.7.0",
+      "date": "2026-12-30",
+      "additive": true,
+      "highlights": [
+        "Strata server console: ONE PowerShell terminal for the three Strata server models, in the order the console shows them: (1) qwen4-balanced = Qwen4-35B-A3B Balanced on the RX 7900 XTX (256K, PRIMARY and startup default); (2) qwen4-ultra = Qwen4-35B-A3B Ultra layer-split on BOTH cards (--gpu 0,1: 7900 XTX main, 8060S helper, 1M); (3) dsv41 = DeepSeek-V4.1-Flash-1214 GSQ-RCO IQ1_S on BOTH cards (--gpu 0,1, 128K). The console is THE onboarding: it replaces the old one-command-per-action shortcuts (start-strata.ps1, stop-strata.ps1, get-strata-status.ps1, install-strata-console-shortcut.ps1's siblings, and the C:\\Strata switch/watchdog shortcut generators, all removed).",
+        "Old desktop and Start Menu shortcut set removed: the Strata-Qwen4 folder and the Strata Start Menu folder now hold exactly one entry each, 'Strata Console.lnk' -> strata-console.ps1. 'One terminal, many switches'.",
+        "Startup default: the console writes ..\\.strata-default-profile beside the Strata checkout (menu 9, or -Action default -Role <key>); the autoboot wrapper (start-strata-autoboot.ps1) calls the console's -Action startdefault, so a reboot restores the same server. Legacy role keys (qwen4-xtx, qwen4-igpu, qwen-balanced-xtx, qwen-ultra-8060s, dsv41-split, balanced, ultra, ...) still resolve onto the three roles.",
+        "Measured on the reference box 2026-12-30: dsv41 loads with Engram + DSpark-3 + vision at :8095 (deepseek-v4.1-flash-gsq-rco-iq1_s, images:true, ctx 131072) - 8060S layers 0-32+ with 9606/13056 experts in VRAM (22.7 GiB free), 7900 XTX layers 33-39 + head with 2671/2688 experts (589 MiB free), 3467 experts streamed from disk on 16 CPU threads, 17.6 tok/s decode. Qwen4 Balanced on the XTX: 7699 of 10240 expert slots in 15.60 GiB VRAM, 2.63 GiB VRAM free, 99.1% decode cache hit, 583 MiB WDDM shared spillover warning, 118-140 tok/s. Qwen4 Ultra on the 8060S alone: 10240 of 10240 experts in the UMA cache, 61.58 GiB VRAM free, 1M context. qwen4-ultra (split) measured 89.9 tok/s with 100% experts resident on engine 0.1.99.",
+        "Tests: tests/StrataConsole.tests.ps1 rewritten for the role model (35 tests); OpsScripts.tests.ps1 trimmed to the two remaining ops scripts (preflight-ram, cap-pagefile); full kit suite 254 passed.",
+        "Card-aware fallback (measured 2026-12-30): console probes the cards with strata-device.exe; qwen4-ultra runs --gpu 0 on the 8060S alone when the RX 7900 XTX is unplugged (79.8 tok/s, 10240/10240 experts in UMA, engine native-single-gpu@0.1.99), while qwen4-balanced and dsv41 are refused rather than quietly run on the wrong card; -Action startdefault and the autoboot wrapper fall back to qwen4-ultra when the startup default is unavailable. Tests: StrataConsole.tests.ps1 now 36 tests; full kit suite 254 passed."
+      ]
+    },
+    {
+      "version": "1.6.0",
+      "date": "2026-12-30",
+      "additive": true,
+      "highlights": [
+        "New strata-console.ps1: one terminal for every Strata server control — dashboard (port, model, RAM, commit, GPUs, DXGI budgets, host process and owning service), GPU detect (strata-device.exe), the dsv41 load-headroom gate, start, stop, restart and plan for the Qwen4 profiles (Balanced on the RX 7900 XTX 256K, Ultra on the Radeon 8060S 1M) and the DeepSeek-V4.1-Flash-1214 arms (split 32/8, sweep 33/7, peer, dGPU-only, iGPU-only). Interactive menu by default; every action also takes -Action/-Profile. Pure helpers in scripts/strata-console-core.ps1; 24 new Pester tests.",
+        "New bench/dsv41/dxgi-budget.py: read-only per-adapter DXGI LOCAL budget probe (ctypes, stdlib only; QueryVideoMemoryInfo through a D3D11 device on each adapter). Measured 2026-12-30 with the Qwen4 server running: 8060S dedicated 63.83 GiB budget 110.73 GiB; RX 7900 XTX dedicated 23.94 GiB budget 4.69 GiB — the Windows HIP shim makes that card look empty to strata-dsv41 until Qwen4 stops.",
+        "New bench/dsv41/preflight-dsv41.ps1: the dsv41 load-headroom gate (read-only): RX 7900 XTX budget >= 22 GiB, commit >= 100 GiB available, RAM >= 25 GiB, nothing serving the port; PASS/FAIL with a -WaitMinutes poll for WDDM reclaim after a stop. The console runs it before any dsv41 start and refuses without PASS (one model at a time).",
+        "strata-console.ps1 stops what holds the port even when it was not started by strata launch, and when the holder is owned by a Windows service (session 0) it names the service and exits with the elevated stop instruction instead of hanging on access denied. entry_points.strata_console registered; bench/README.md gains a Strata console section."
+      ]
+    },
     {
       "version": "1.5.1",
       "date": "2026-12-23",
@@ -135,18 +157,51 @@
   "documentation": "README.md",
   "trademarks": {
     "owner": "cubecloud Limited",
-    "trademarks": ["cubecloud", "cubecloud.io"],
+    "trademarks": [
+      "cubecloud",
+      "cubecloud.io"
+    ],
     "third_party_trademarks_used_in_docs_only": [
-      "AMD", "Radeon", "ROCm", "HIP", "Adrenalin", "Strix Halo", "RDNA"
+      "AMD",
+      "Radeon",
+      "ROCm",
+      "HIP",
+      "Adrenalin",
+      "Strix Halo",
+      "RDNA"
     ],
     "disclaimer": "This kit is not affiliated with, endorsed by, or sponsored by Advanced Micro Devices, Inc."
   },
   "third_party_dependencies": [
-    {"name": "AMD ROCm / TheRock",  "license": "Apache-2.0", "url": "https://github.com/ROCm/TheRock"},
-    {"name": "AMD HIP SDK",          "license": "MIT",       "url": "https://www.amd.com/en/developer/rocm-hub.html"},
-    {"name": "Python 3.12",          "license": "PSF",       "url": "https://www.python.org"},
-    {"name": "Visual Studio BuildTools", "license": "MS-EULA", "url": "https://visualstudio.microsoft.com"},
-    {"name": "Lemonade Server",      "license": "Apache-2.0", "url": "https://github.com/lemonade-sdk/lemonade"},
-    {"name": "FastFlowLM",           "license": "Apache-2.0", "url": "https://github.com/ROCm/FastFlowLM"}
+    {
+      "name": "AMD ROCm / TheRock",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ROCm/TheRock"
+    },
+    {
+      "name": "AMD HIP SDK",
+      "license": "MIT",
+      "url": "https://www.amd.com/en/developer/rocm-hub.html"
+    },
+    {
+      "name": "Python 3.12",
+      "license": "PSF",
+      "url": "https://www.python.org"
+    },
+    {
+      "name": "Visual Studio BuildTools",
+      "license": "MS-EULA",
+      "url": "https://visualstudio.microsoft.com"
+    },
+    {
+      "name": "Lemonade Server",
+      "license": "Apache-2.0",
+      "url": "https://github.com/lemonade-sdk/lemonade"
+    },
+    {
+      "name": "FastFlowLM",
+      "license": "Apache-2.0",
+      "url": "https://github.com/ROCm/FastFlowLM"
+    }
   ]
 }

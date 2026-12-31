@@ -6,7 +6,7 @@ metadata:
   author: cubecloud Limited
   homepage: https://cubecloud.io
   repository: https://github.com/JZKK720/rocm-dual-gpu-kit
-  version: "1.5.1"
+  version: "1.7.0"
   applies_to: Windows 11
   python: "3.12.x"
   amd_driver: "Adrenalin 32.0.31019.2002 (or later)"
@@ -228,3 +228,4 @@ Key facts (verified on Lemonade 2026.39.1 + FLM 1.0.5):
 ## Recovery
 
 If anything goes wrong, the kit ships with `rollback-rewire.ps1` (restores the env from the snapshot at `C:\rocm-sdk\env-backup.xml` and `env-backup-machine.xml`).
+

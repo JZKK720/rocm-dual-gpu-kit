@@ -21,7 +21,8 @@ RX 7900 XTX gfx1100, Strata 0.1.40.2, IQ2_XS pack):
 | Safe flag set | `--mtp --mtp-window 8192 --lookup-chain 3 --vram-reserve-mib 1212` |
 | KV cache | 8-bit, fixed at setup |
 | Endpoint | OpenAI-compatible `/v1/chat/completions`; `reasoning_effort=none` for speed-only runs |
-| Launcher | `start-strata.ps1` (idempotent: health-check → start only if down → 1 retried warm-up) |
+| Launcher | `strata-console.ps1` (one terminal: status, GPU detect, gate, roles, plan, start/stop/restart, default) |
+| One terminal | `strata-console.ps1` — status, GPU detect, dsv41 gate, start/stop/restart and plan for the Qwen4 and DeepSeek-V4.1 profiles |
 | RAM preflight | `preflight-ram.ps1` — require **50 GB OS-reported Available** before load (engine commits ~54 GB; Docker Desktop / `wsl --shutdown` are the big reclaim) |
 | Pagefile | `cap-pagefile.ps1` — one load grew the auto-managed pagefile 14.6 → 192 GB on C: (FINDINGS §9); cap it dry-run-first |
 
@@ -57,11 +58,99 @@ default (non-`none`) reasoning effort inflates latency budgets on the
 speed-only path; pin `reasoning_effort=none` in benchmark contexts (the
 harnesses here already do).
 
+## Strata console (one terminal for the three server models)
+
+`strata-console.ps1` is the ONE PowerShell onboarding terminal for the Strata server on port 8095: it
+replaces every one-command-per-action shortcut that used to sit beside it. It knows three roles, in the
+order below, one resident at a time; one of them is the startup default.
+
+| # | Role | What it starts | Cards | Fit (measured 2026-12-30) |
+|---|---|---|---|---|
+| 1 | `qwen4-balanced` **\*PRIMARY / DEFAULT\*** | Qwen4-35B-A3B **Balanced**, 256K, MTP, pictures | RX 7900 XTX only (`--gpu 1`) | expert cache `7699/10240` slots in 15.60 GiB; 2.63 GiB VRAM free; 99.1% decode cache hit; 583 MiB WDDM shared spillover; 118-140 tok/s |
+| 2 | `qwen4-ultra` | Qwen4-35B-A3B **Ultra**, 1M, MTP, pictures | **split**: 7900 XTX main + 8060S helper (`--gpu 0,1`) | **measured 2026-12-30: 89.9 tok/s**, 100% of the experts resident (`10240/10240`), layers 0-23 on CUDA0 (8060S) and 24-39 on CUDA1 (7900 XTX), engine `native-layer-split@0.1.99`; 2949 MiB VRAM free on the XTX. On the 8060S alone: 61.58 GiB VRAM free |
+| 3 | `dsv41` | DeepSeek-V4.1-Flash-1214 `GSQ-RCO-IQ1_S`, 128K, Engram IQ4_NL + DSpark-3 + vision | **split**: 8060S + 7900 XTX (`--gpu 0,1`) | 8060S layers 0-32+ (`9606/13056` experts, 22.7 GiB free); 7900 XTX layers 33-39 + head (`2671/2688`, 589 MiB free); 3467 experts streamed from disk on 16 CPU threads; 17.6 tok/s |
+
+`strata launch --gpu` takes a LIST (`0` or `0,1`), so the Ultra split is the same launch line with two
+cards: `strata launch --family qwen4-35b-a3b --model ultra --gpu 0,1 --context 1m ...`. `strata launch --plan`
+shows the roles it picks: Main = GPU 2 (`--gpu 1`, RX 7900 XTX), Helper = GPU 1 (`--gpu 0`, Radeon 8060S).
+
+**Card-aware fallback (measured 2026-12-30):** the console probes the cards with `strata-device.exe` and
+picks the plan per role. `qwen4-ultra` splits both cards when the XTX is present and runs **`--gpu 0` on the
+8060S alone** when it is not (`igpu-fallback`, **79.8 tok/s**, 10240/10240 experts in UMA, engine
+`native-single-gpu@0.1.99`). `qwen4-balanced` is pinned to the XTX on purpose (the speed) and is **refused**
+when the card is absent rather than quietly running on the iGPU; `dsv41` likewise refuses (its gate enforces
+the XTX). `-Action startdefault` and the autoboot wrapper try the startup default first and fall back to
+`qwen4-ultra` when it is `unavailable`, so an unplugged dGPU leaves the server serving rather than dead.
+
+Starting the split role the first time also pulled the `q4_lite` engine 0.1.98 -> **0.1.99** (the 0.1.99
+package carries the layer split on both cards); the old 0.1.98 directory was removed. The `dsv41` shape stays
+on its own engine 0.1.97.
+
+Menu (default when run with no flags):
+
+```
+  1) Start default model (Qwen4 Balanced on the XTX)   6) GPU detect
+  2) Start / switch role  (choose)                     7) dsv41 headroom gate
+  3) Stop the server                                   8) Show roles
+  4) Restart a role  (choose)                          9) Set startup default  (choose)
+  5) Plan a role  (read-only, choose)                  0) Quit
+```
+
+Every action also works as a flag:
+
+| Action | Command |
+|---|---|
+| Dashboard (port, model, RAM, commit, GPUs, DXGI budgets, host process/service, startup default) | `.\strata-console.ps1 -Action status` |
+| GPU detect (`strata-device.exe --list-devices`) | `.\strata-console.ps1 -Action devices` |
+| dsv41 load-headroom gate | `.\strata-console.ps1 -Action gate` |
+| Roles + fit summary | `.\strata-console.ps1 -Action roles` |
+| Plan (read-only) | `.\strata-console.ps1 -Action plan -Role qwen4-ultra` |
+| Start / switch (stops the other model first) | `.\strata-console.ps1 -Action start -Role dsv41` |
+| Restart | `.\strata-console.ps1 -Action restart -Role qwen4-balanced` |
+| Set the startup default | `.\strata-console.ps1 -Action default -Role qwen4-ultra` |
+| Start whatever the default is | `.\strata-console.ps1 -Action startdefault` |
+| Stop | `.\strata-console.ps1 -Action stop` |
+
+`-Role` also takes the menu number (`1`, `2`, `3`) and the old keys (`qwen4-xtx`, `qwen4-igpu`,
+`qwen-balanced-xtx`, `qwen-ultra-8060s`, `dsv41-split`, `balanced`, `ultra`, ...), so an old habit still
+resolves onto the right role.
+
+Rules the console enforces:
+
+- **One model at a time.** A start or restart stops whatever serves port 8095 first (dsv41 is never started
+  beside Qwen4). The dsv41 role then runs the load-headroom gate and refuses without PASS.
+- **The dsv41 gate** (`bench/dsv41/preflight-dsv41.ps1`, read-only): the RX 7900 XTX DXGI LOCAL budget must be
+  >= 22 GiB (4.69 GiB while the Qwen4 server holds the card), Windows commit >= 100 GiB available, RAM >= 25 GiB,
+  and nothing may be serving the port. The probe behind it is `bench/dsv41/dxgi-budget.py` (stdlib ctypes, reads the
+  real `QueryVideoMemoryInfo` budget through a D3D11 device made on each adapter).
+- **Card presence.** `Test-StrataDiscreteGpu` (a 20-28 GiB dedicated card; the 8060S's 107.6 GiB aperture never
+  matches) + `Get-StrataRolePlan` pick the launch: Ultra falls back to `--gpu 0`, balanced and dsv41 refuse.
+  `-Action startdefault` tries the startup default and falls back to Ultra when it is `unavailable`.
+- **Service-owned servers.** If the port is held by a process started by a Windows service (or in another
+  session), the console does NOT hang on an access-denied `Stop-Process`: it says so and exits, since stopping
+  that needs an elevated shell (`Stop-Service` the service, or run the console as Administrator).
+
+The startup default is the file `.strata-default-profile` beside the Strata checkout (default
+`qwen4-balanced` while the file is absent). The autoboot wrapper (`start-strata-autoboot.ps1`) calls the
+console's `-Action startdefault`, so a reboot restores the default role.
+
+Desktop and Start Menu shortcuts: `install-strata-console-shortcut.ps1` creates ONLY `Strata Console.lnk`
+(three places: desktop root, `Desktop\Strata-Qwen4\`, `Start Menu\Programs\Strata\`). It creates no boot task
+and changes nothing else.
+
+**Removed (v1.7.0):** the one-command-per-action scripts and shortcuts the console replaces —
+`start-strata.ps1`, `stop-strata.ps1`, `get-strata-status.ps1`, and the `C:\Strata` switch/watchdog shortcut
+generators (`strata-switch.ps1`, `strata-watchdog.ps1`, `install-strata-shortcuts.ps1`) with the eight
+`Strata ON/OFF/Restart/Status/Balanced/Ultra/Auto/DeepSeek-V4.1` `.lnk` files per folder. One terminal,
+many switches.
 ## Files in this section
 
 | File | Role |
 |---|---|
 | `bench-strata.ps1` | A/B context-ladder benchmark for the Strata engine (port 8095) |
+| `dsv41/dxgi-budget.py` | Read-only DXGI budget probe (per-adapter dedicated/shared/budget GiB) |
+| `../install-strata-console-shortcut.ps1` | Creates/removes the `Strata Console.lnk` shortcuts (desktop, desktop Strata group, Start Menu) |
+| `dsv41/preflight-dsv41.ps1` | dsv41 load-headroom gate (card budget, commit, RAM, one-model-at-a-time) |
 | `bench-ollama.ps1`, `bench-ctx.ps1` | Ollama-side benchmarks |
 | `quality-compare.ps1` | Model-quality A/B (Strata vs Ollama, identical prompts) |
 | `FINDINGS.md` | Measured findings incl. the docs-drift rebuttal table (§8) and pagefile incident (§9) |
@@ -73,17 +162,18 @@ harnesses here already do).
 
 | Action | Command |
 |---|---|
-| Status (HTTP, procs, RAM, autoboot) | `pwsh -File get-strata-status.ps1` |
-| Start (from down) | `pwsh -File start-strata.ps1` |
-| Stop | `pwsh -File stop-strata.ps1` |
-| Stop and disable autoboot | `pwsh -File stop-strata.ps1 -IncludeTasks` |
+| Status (HTTP, procs, RAM, commit, GPUs, budgets, autoboot, startup default) | `.\strata-console.ps1 -Action status` |
+| Start the startup default (from down) | `.\strata-console.ps1 -Action startdefault` |
+| Start or switch a role | `.\strata-console.ps1 -Action start -Role <qwen4-balanced|qwen4-ultra|dsv41>` |
+| Stop | `.\strata-console.ps1 -Action stop` |
+| Restart a role | `.\strata-console.ps1 -Action restart -Role <key>` |
 | Register autoboot (SYSTEM) | `pwsh -File register-strata-autoboot.ps1 -Apply -Elevate` |
 | Register autoboot (per-login, no UAC) | `pwsh -File register-strata-autoboot.ps1 -User -Apply` |
 
-`start-strata.ps1` is idempotent (health-check first) and launches
-`serve\server.py` — the HTTP host that spawns `strata.exe --serve` with the
-config's model args. A cold start takes ~35 s. `stop-strata.ps1` stops the host
-first, then the engine, then verifies `/health` is down.
+The console is the launcher: `strata-console.ps1` calls `strata launch` (which
+starts `serve\server.py` — the HTTP host that spawns `strata.exe --serve` with
+the config's model args). A cold start takes ~35 s. Stop asks `strata launch
+--stop` to end the host first, then the engine, then verifies `/health` is down.
 
 ### RAM threshold (why the preflight is 50 GB)
 
@@ -93,14 +183,14 @@ available` and 17M page faults, and Strata's own watchdog dumped stacks and
 restarted the engine — **38 `strata-stall-*.dmp` files from 2026-10-07 onward**.
 `preflight-ram.ps1` now requires **50 GB Available**, leaving ~11 GB for Windows
 and the desktop, so the load succeeds. If it fails, reclaim RAM (quit Docker
-Desktop, `wsl --shutdown`) and retry. Use `start-strata.ps1` only when the
-preflight passes; when the engine is already running, available RAM reads ~12 GB
-and the preflight correctly refuses a second load.
+Desktop, `wsl --shutdown`) and retry. Use the console only when the preflight
+passes; when the engine is already running, available RAM reads ~12 GB and the
+preflight correctly refuses a second load.
 
 ## Autostart (boot-time, silent)
 
-`start-strata.ps1` is manual. To start Strata unattended on every reboot, pick
-one of two registration modes:
+The console is manual. To start Strata unattended on every reboot, pick one of
+two registration modes:
 
 | Mode | Command | Trigger | Principal | Elevation |
 |---|---|---|---|---|
@@ -112,8 +202,9 @@ Server (autoboot)** with a hidden `pwsh.exe -WindowStyle Hidden -File
 start-strata-autoboot.ps1` action. Running PowerShell directly preserves the
 wrapper exit code in Task Scheduler; `conhost.exe --headless` incorrectly
 reported success for a failed child on this machine. The wrapper runs
-`preflight-ram.ps1` (abort if under 50 GB Available), then `start-strata.ps1`
-(idempotent: health-check, start, warm-up), and logs the verdict to
+`preflight-ram.ps1` (abort if under 50 GB Available), then the console's
+`-Action startdefault` (stops the other model, starts the startup-default role,
+waits for `/health`), and logs the verdict to
 `C:\Strata\repo\strata-autoboot.log` (exit 0 served+warm, 1 low RAM, 2 duplicate
 or load failed).
 An exclusive lock held through preflight and warm-up prevents concurrent wrapper
@@ -151,3 +242,4 @@ Remove it with `pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate`.
 
     pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate                                  # SYSTEM task
     pwsh -File unregister-strata-autoboot.ps1 -Apply -Elevate -TaskName 'Strata AtLogOn'        # logon task
+

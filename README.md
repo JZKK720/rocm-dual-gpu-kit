@@ -75,7 +75,7 @@ The two are **not additive**. The iGPU is a UMA device with no dedicated memory,
 
 ## Faster serving: the Strata engine (optional)
 
-Besides Ollama, this box runs the **Strata engine**, which serves the same 125B-class model **7.5x faster** (decode 78–93 t/s vs 10.27 t/s on the measured ladder). Verified configuration, negative results (what crashes the engine and what slows it down), and the operational scripts (`start-strata.ps1`, `preflight-ram.ps1`, `cap-pagefile.ps1`) are documented in [bench/README.md](bench/README.md).
+Besides Ollama, this box runs the **Strata engine**, which serves the same 125B-class model **7.5x faster** (decode 78–93 t/s vs 10.27 t/s on the measured ladder). Verified configuration, negative results (what crashes the engine and what slows it down), and the operational scripts (`strata-console.ps1`, `preflight-ram.ps1`, `cap-pagefile.ps1`) are documented in [bench/README.md](bench/README.md).
 
 ## Verified on
 
@@ -151,7 +151,11 @@ rocm-dual-gpu-kit/
 ├── start-dual-gpu-ollama.ps1       <- v1.2.0: standalone Ollama launcher (superseded)
 ├── start-split-model.ps1           <- v1.2.0: forced layer split attempt (limited)
 ├── install-npu-lemonade.ps1        <- v1.3.0: XDNA2 NPU bring-up (Lemonade + FastFlowLM)
-└── validate-npu.ps1                <- v1.3.0: NPU benchmark via running server
+├── validate-npu.ps1                <- v1.3.0: NPU benchmark via running server
+├── strata-console.ps1              <- v1.7.0: ONE Strata terminal (3 roles, menu + -Action flags)
+├── install-strata-console-shortcut.ps1 <- v1.7.0: creates/removes Strata Console.lnk, strips old shortcuts
+├── preflight-ram.ps1               <- RAM gate before a model load
+└── cap-pagefile.ps1                <- cap the pagefile (dry-run first)
 ```
 
 ## License & Copyright
