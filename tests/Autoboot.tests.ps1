@@ -38,10 +38,11 @@ Describe 'strata-autoboot-common.ps1' {
 }
 
 Describe 'start-strata-autoboot.ps1' {
-    It 'reuses the RAM preflight and the idempotent launcher by name' {
+    It 'reuses the RAM preflight and the Strata console by name' {
         $text = Get-Content (Join-Path $RepoRoot 'start-strata-autoboot.ps1') -Raw
         $text | Should -Match 'preflight-ram\.ps1'
-        $text | Should -Match 'start-strata\.ps1'
+        $text | Should -Match 'strata-console\.ps1'
+        $text | Should -Match 'startdefault'
         $text | Should -Match 'strata-autoboot-common\.ps1'
     }
 

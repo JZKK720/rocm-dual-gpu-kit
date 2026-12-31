@@ -1,7 +1,8 @@
 # start-strata-autoboot.ps1
 # Unattended boot-time wrapper for the Strata engine.
-#   1. RAM preflight (preflight-ram.ps1)      - abort below the Available-RAM threshold.
-#   2. Idempotent launcher (start-strata.ps1) - health-check, start, warm-up.
+#   1. RAM preflight (preflight-ram.ps1)            - abort below the Available-RAM threshold.
+#   2. Console start (strata-console.ps1 -Action startdefault) - stop the other
+#      model, start the startup-default role, wait for /health.
 #   3. Append a timestamped verdict to the autoboot log.
 # Invoked by the "Strata Server (autoboot)" scheduled task as hidden PowerShell.
 # Exit codes: 0 served+warm | 1 preflight failed | 2 duplicate/load/warm-up failed.
@@ -60,10 +61,18 @@ try {
         }
     }
 
-    $launcher = Join-Path $KitRoot 'start-strata.ps1'
-    & $pwsh -NoProfile -ExecutionPolicy Bypass -File $launcher | Out-Null
+    # The Strata server console is the one launcher: -Action startdefault reads
+    # the startup default role (file .strata-default-profile beside the Strata
+    # checkout) and starts it, stopping any other model first. One model, one
+    # server, one console.
+    $console = Join-Path $KitRoot 'strata-console.ps1'
+    if (-not (Test-Path -LiteralPath $console)) {
+        Write-StrataAutobootLog -Path $LogPath -Message "autoboot: FAILED - strata-console.ps1 not found at $console"
+        exit 2
+    }
+    & $pwsh -NoProfile -ExecutionPolicy Bypass -File $console -Action startdefault | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        Write-StrataAutobootLog -Path $LogPath -Message "autoboot: FAILED - launcher exit $LASTEXITCODE"
+        Write-StrataAutobootLog -Path $LogPath -Message "autoboot: FAILED - console exit $LASTEXITCODE"
         exit 2
     }
 
