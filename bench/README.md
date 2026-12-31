@@ -68,7 +68,7 @@ order below, one resident at a time; one of them is the startup default.
 |---|---|---|---|---|
 | 1 | `qwen4-balanced` **\*PRIMARY / DEFAULT\*** | Qwen4-35B-A3B **Balanced**, 256K, MTP, pictures | RX 7900 XTX only (`--gpu 1`) | expert cache `7699/10240` slots in 15.60 GiB; 2.63 GiB VRAM free; 99.1% decode cache hit; 583 MiB WDDM shared spillover; 118-140 tok/s |
 | 2 | `qwen4-ultra` | Qwen4-35B-A3B **Ultra**, 1M, MTP, pictures | **split**: 7900 XTX main + 8060S helper (`--gpu 0,1`) | **measured 2026-12-30: 89.9 tok/s**, 100% of the experts resident (`10240/10240`), layers 0-23 on CUDA0 (8060S) and 24-39 on CUDA1 (7900 XTX), engine `native-layer-split@0.1.99`; 2949 MiB VRAM free on the XTX. On the 8060S alone: 61.58 GiB VRAM free |
-| 3 | `dsv41` | DeepSeek-V4.1-Flash-1214 `GSQ-RCO-IQ1_S`, 128K, Engram IQ4_NL + DSpark-3 + vision | **split**: 8060S + 7900 XTX (`--gpu 0,1`) | 8060S layers 0-32+ (`9606/13056` experts, 22.7 GiB free); 7900 XTX layers 33-39 + head (`2671/2688`, 589 MiB free); 3467 experts streamed from disk on 16 CPU threads; 17.6 tok/s |
+| 3 | `dsv41` | DeepSeek-V4.1-Flash-1214 `GSQ-RCO-IQ1_S`, 128K, Engram IQ4_NL + DSpark-3 + vision | **split**: 8060S + 7900 XTX (`--gpu 0,1`) | 8060S layers 0-32+ (`9606/13056` experts, 22.7 GiB free); 7900 XTX layers 33-39 + head (`2671/2688`, 589 MiB free); 3467 experts streamed from disk on 16 CPU threads; 17.6 tok/s. **Vision verified end-to-end 2026-12-31**: a PNG sent as an OpenAI `image_url` part came back with the right shapes and colours, the engine log showing `1 pictures, 1 read` and the prompt carrying image tokens (217 vs 48 for the same text without the image). Send images as `image_url` content parts - the native Ollama `images` field is ignored and the model then says it sees no image. |
 
 `strata launch --gpu` takes a LIST (`0` or `0,1`), so the Ultra split is the same launch line with two
 cards: `strata launch --family qwen4-35b-a3b --model ultra --gpu 0,1 --context 1m ...`. `strata launch --plan`
@@ -123,6 +123,13 @@ Rules the console enforces:
   >= 22 GiB (4.69 GiB while the Qwen4 server holds the card), Windows commit >= 100 GiB available, RAM >= 25 GiB,
   and nothing may be serving the port. The probe behind it is `bench/dsv41/dxgi-budget.py` (stdlib ctypes, reads the
   real `QueryVideoMemoryInfo` budget through a D3D11 device made on each adapter).
+- **dsv41 rides the commit limit (measured 2026-12-31).** With dsv41 resident the box sits at **0.16-0.79 GiB of
+  commit left** (159.18 of 159.65 GiB) - its 65.28 GiB iGPU share is committed against the 63.65 GB UMA pool plus
+  the pagefile. A boot therefore only succeeds while the *pre-start* commit headroom is at its best: six consecutive
+  starts failed with `cudaMalloc of layer 42's 128 experts on CUDA0 failed` while a browser and Desktop held
+  ~10 GiB, and the same profile loaded first try once `commit` was back at 100.9 GiB. A failed boot is not a
+  config error and does not need a smaller context: free RAM/commit (close the browser) and retry, or check
+  `commit` via `-Action gate` before starting.
 - **Card presence.** `Test-StrataDiscreteGpu` (a 20-28 GiB dedicated card; the 8060S's 107.6 GiB aperture never
   matches) + `Get-StrataRolePlan` pick the launch: Ultra falls back to `--gpu 0`, balanced and dsv41 refuse.
   `-Action startdefault` tries the startup default and falls back to Ultra when it is `unavailable`.
