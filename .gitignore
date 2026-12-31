@@ -19,3 +19,8 @@ audit/
 *.exe
 bench/results/
 mdpdf.log
+
+# Internal planning / evaluation artifacts (workflow output, not kit product)
+plans/
+.specs/
+
